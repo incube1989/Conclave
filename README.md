@@ -43,6 +43,45 @@ npm test            # сборка + node --test dist/test/
 
 Полные требования и порядок — в [`docs/DEV_SETUP.md`](docs/DEV_SETUP.md).
 
+## ARCH-003.1 · Проба MCP из SourceCraft (stdio)
+
+Диагностический срез: минимальный stdio MCP-сервер (без внешних зависимостей) с одним инструментом `brief`. Поддерживается узкий набор MCP/JSON-RPC 2.0 (`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`). Статус, ограничения и доказательства — в [`Reports/ARCH-003.1-RESULT.md`](Reports/ARCH-003.1-RESULT.md).
+
+```sh
+npm run build          # собрать dist/
+npm test               # изолированные тесты S1–S5 (реальный дочерний процесс, без LLM)
+```
+
+Минимальные действия для живого прогона (S6) на macOS:
+
+```sh
+# 1) Версии
+node --version && npm --version && src --version
+
+# 2) Сборка
+npm run build
+
+# 3) Проверить профиль B вручную (порт протокола, без LLM)
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"brief","arguments":{}}}' \
+  | CONCLAVE_PROFILE=B CONCLAVE_RUN_MODE=manual node dist/src/probe.js
+
+# 4) Прописать профиль B в поддерживаемом месте MCP-конфигурации src
+#    (переносимый шаблон: examples/sourcecraft-mcp.example.json) и открыть НОВЫЙ сеанс src do.
+
+# 5) Сверить пару session_id + nonce из ответа модели с журналом
+node dist/scripts/verify.js --session <session_id> --nonce <nonce>
+# либо из JSON-ответа модели:
+node dist/scripts/verify.js --json-file /path/to/model-response.json
+
+# 6) Отключить профиль B (вернуть MCP-конфигурацию в исходное состояние).
+```
+
+- Промпт второго запуска: «Используй только инструмент brief MCP-сервера conclave. Вызови его один раз с пустым объектом. Верни полученный JSON без изменений. Если инструмент недоступен, верни MCP_UNAVAILABLE. Не выполняй команды, не читай файлы и не имитируй ответ.»
+- Профиль выбирается переменной `CONCLAVE_PROFILE=A|B` при запуске сервера (A — Developer, B — Architect). Отсутствующий или неизвестный профиль отклоняется с кодом выхода 2.
+- Журнал: `.conclave-local/manual/` для ручных запусков и `.conclave-local/test/` для тестов (оба игнорируются Git). Сырой `nonce` не пишется — только SHA-256.
+- Windows: команды переносимы (Node-скрипты, без `rm`/shell-глоба). Статус Windows — `NOT RUN`.
+
 ## Документация
 
 - [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md) — текущий статус, POC и следующий шаг
