@@ -1,0 +1,21 @@
+{
+  "name": "conclave",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Локальный мессенджер для людей и независимых AI-агентов: сервер, браузерный UI и MCP-интерфейс в одном локальном процессе.",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "tsc -p tsconfig.json",
+    "clean": "rm -rf dist",
+    "pretest": "npm run build",
+    "test": "node --test dist/test/"
+  },
+  "devDependencies": {
+    "typescript": "^5",
+    "@types/node": "^24"
+  }
+}

@@ -1,0 +1,2 @@
+# Тесты (node:test + assert). Компилируются в dist/test/.
+# Запуск: npm test  →  node --test dist/test/
