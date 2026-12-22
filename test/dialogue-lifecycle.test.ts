@@ -8,7 +8,7 @@
  *   for every operation.
  */
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -42,6 +42,13 @@ function makeWrapper(base: string): string {
   writeFileSync(wrapper, `#!/bin/sh\nexec "${process.execPath}" "${STUB}" "$@"\n`, 'utf8');
   chmodSync(wrapper, 0o755);
   return wrapper;
+}
+
+function runStandAsync(env: NodeJS.ProcessEnv, args: readonly string[]): Promise<number | null> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [STAND_CLI, ...args], { env, stdio: 'ignore' });
+    child.on('exit', (code) => resolve(code));
+  });
 }
 
 test('R2/R4: full stand lifecycle with a scripted (no-LLM) executable', { timeout: 60000 }, async () => {
@@ -81,7 +88,7 @@ test('R2/R4: full stand lifecycle with a scripted (no-LLM) executable', { timeou
     assert.ok(!existsSync(path.join(runDir, 'b', 'task.txt')));
     assert.deepEqual(
       readdirSync(path.join(runDir, 'out')).sort(),
-      ['evidence.json', 'verify.json'],
+      ['evidence.json', 'live.lock', 'verify.json'],
     );
 
     // R4: run_id validation — nothing outside the named run is touched.
@@ -100,6 +107,51 @@ test('R2/R4: full stand lifecycle with a scripted (no-LLM) executable', { timeou
     assert.equal(runStand(standRoot, ['--clean', '--run-id', 'lifecycle-1']).status, 0);
     assert.ok(!existsSync(runDir));
     assert.ok(existsSync(sentinel));
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('R2.1: concurrent --live for one run_id launches exactly one pair', { timeout: 60000 }, async () => {
+  const base = tmpDir('conclave-concurrent-');
+  const standRoot = path.join(base, 'stand');
+  mkdirSync(standRoot, { recursive: true });
+  const wrapper = makeWrapper(base);
+  const counter = path.join(base, 'counter.txt');
+  try {
+    assert.equal(runStand(standRoot, ['--prepare', '--run-id', 'race-1']).status, 0);
+    const env = { ...process.env, CONCLAVE_STAND_ROOT: standRoot, CONCLAVE_STUB_COUNTER: counter };
+    const [c1, c2] = await Promise.all([
+      runStandAsync(env, ['--live', '--run-id', 'race-1', '--src', wrapper]),
+      runStandAsync(env, ['--live', '--run-id', 'race-1', '--src', wrapper]),
+    ]);
+    const codes = [c1, c2];
+    assert.equal(codes.filter((c) => c === 0).length, 1, `codes=${codes.join(',')}`);
+    assert.equal(codes.filter((c) => c === 2).length, 1, `codes=${codes.join(',')}`);
+    const lines = existsSync(counter)
+      ? readFileSync(counter, 'utf8').split('\n').filter((l) => l.trim() !== '')
+      : [];
+    assert.equal(lines.length, 2, `stub invoked ${lines.length} times, expected 2`);
+    assert.equal(runStand(standRoot, ['--verify', '--run-id', 'race-1']).status, 0);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('R2.1: a timed-out run persists budgetExceeded and --verify stays FAIL', { timeout: 60000 }, async () => {
+  const base = tmpDir('conclave-budget-');
+  const standRoot = path.join(base, 'stand');
+  mkdirSync(standRoot, { recursive: true });
+  const wrapper = makeWrapper(base);
+  try {
+    assert.equal(runStand(standRoot, ['--prepare', '--run-id', 'budget-1', '--timeout-ms', '1']).status, 0);
+    const live = runStand(standRoot, ['--live', '--run-id', 'budget-1', '--src', wrapper]);
+    assert.equal(live.status, 1, live.stdout + live.stderr);
+    const evidence = JSON.parse(
+      readFileSync(path.join(standRoot, 'budget-1', 'out', 'evidence.json'), 'utf8'),
+    ) as { budgetExceeded?: boolean };
+    assert.equal(evidence.budgetExceeded, true);
+    assert.equal(runStand(standRoot, ['--verify', '--run-id', 'budget-1']).status, 1);
   } finally {
     rmSync(base, { recursive: true, force: true });
   }

@@ -65,14 +65,14 @@ function seed(base: string, runId: string): Seed {
   });
   publishMessage(room, q);
   publishMessage(room, r);
-  appendEvent(journalA, { ts: at(1), event: 'send', profile: 'A', session_id: 'sess-a', run_id: runId, mid: q.mid, result: 'published' });
-  appendEvent(journalB, { ts: at(2), event: 'inbox', profile: 'B', session_id: 'sess-b', run_id: runId, mid: q.mid, result: 'delivered' });
-  appendEvent(journalB, { ts: at(3), event: 'send', profile: 'B', session_id: 'sess-b', run_id: runId, mid: r.mid, result: 'published' });
-  appendEvent(journalA, { ts: at(4), event: 'inbox', profile: 'A', session_id: 'sess-a', run_id: runId, mid: r.mid, result: 'delivered' });
+  appendEvent(journalA, { ts: at(1), event: 'send', profile: 'A', session_id: 'sess-a', run_id: runId, mid: q.mid, text_sha256: q.text_sha256, result: 'published' });
+  appendEvent(journalB, { ts: at(2), event: 'inbox', profile: 'B', session_id: 'sess-b', run_id: runId, mid: q.mid, text_sha256: q.text_sha256, result: 'delivered' });
+  appendEvent(journalB, { ts: at(3), event: 'send', profile: 'B', session_id: 'sess-b', run_id: runId, mid: r.mid, text_sha256: r.text_sha256, result: 'published' });
+  appendEvent(journalA, { ts: at(4), event: 'inbox', profile: 'A', session_id: 'sess-a', run_id: runId, mid: r.mid, text_sha256: r.text_sha256, result: 'delivered' });
   return { room, journalA, journalB, q, r };
 }
 
-function evidence(seed: Seed, runId: string, final: unknown): Record<string, unknown> {
+function evidence(seed: Seed, runId: string, finalResult: unknown): Record<string, unknown> {
   return {
     runId,
     aSessionId: 'sess-a',
@@ -82,7 +82,7 @@ function evidence(seed: Seed, runId: string, final: unknown): Record<string, unk
     since: SINCE,
     aExitCode: 0,
     bExitCode: 0,
-    aFinalResult: final,
+    aFinalResult: finalResult,
     questionMid: seed.q.mid,
     answerMid: seed.r.mid,
   };
@@ -97,20 +97,23 @@ function runCli(seed: Seed, report: string): { status: number | null; stdout: st
   return { status: result.status, stdout: result.stdout };
 }
 
-const VALID_FINAL = {
+const VALID_RESULT = {
   questionMid: 'PLACEHOLDER',
   answerMid: 'PLACEHOLDER',
   labelASha256: sha256Hex(A_LABEL),
   labelBSha256: sha256Hex(B_LABEL),
 };
 
+function okFinal(seed: Seed): { kind: 'ok'; result: typeof VALID_RESULT } {
+  return { kind: 'ok', result: { ...VALID_RESULT, questionMid: seed.q.mid, answerMid: seed.r.mid } };
+}
+
 test('verify-dialogue CLI: exit 0 (PASS) on a complete exchange', () => {
   const base = tmpDir('conclave-cli-ok-');
   try {
     const seedData = seed(base, 'run-cli');
-    const final = { ...VALID_FINAL, questionMid: seedData.q.mid, answerMid: seedData.r.mid };
     const report = path.join(base, 'evidence.json');
-    writeFileSync(report, JSON.stringify(evidence(seedData, 'run-cli', final)));
+    writeFileSync(report, JSON.stringify(evidence(seedData, 'run-cli', okFinal(seedData))));
     const { status, stdout } = runCli(seedData, report);
     assert.equal(status, 0);
     assert.equal((JSON.parse(stdout) as { status: string }).status, 'PASS');
@@ -126,7 +129,7 @@ test('verify-dialogue CLI: exit 1 (FAIL) when the exchange contradicts', () => {
     const report = path.join(base, 'evidence.json');
     writeFileSync(
       report,
-      JSON.stringify({ ...evidence(seedData, 'run-cli-bad', { ...VALID_FINAL, questionMid: seedData.q.mid, answerMid: seedData.r.mid }), bSessionId: 'WRONG' }),
+      JSON.stringify({ ...evidence(seedData, 'run-cli-bad', okFinal(seedData)), bSessionId: 'WRONG' }),
     );
     const { status, stdout } = runCli(seedData, report);
     assert.equal(status, 1);

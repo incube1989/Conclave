@@ -7,10 +7,12 @@
  *      (B -> A), with distinct session ids, matching text hashes and times;
  *   2. the INDEPENDENT journals of A and B: the live sequence
  *      A.send(Q) -> B.inbox(Q) -> B.send(R) -> A.inbox(R), filtered to the run
- *      and to the live window (preflight events excluded via `since`);
- *   3. A's FINAL STRUCTURED RESULT (parsed from stdout in memory by the stand
- *      and passed here as hashes), matched against the room;
- *   4. process exit codes.
+ *      and to the live window (preflight excluded via `since`); each event's
+ *      text hash must match the corresponding room message (both directions);
+ *   3. A's FINAL STRUCTURED RESULT, classified from stdout in memory: an
+ *      explicit final error (MCP_UNAVAILABLE/TIMEOUT) excludes PASS, several
+ *      distinct results or an unparseable result are INCONCLUSIVE;
+ *   4. process exit codes, and a persisted budget-exceeded flag.
  *
  * Status is `PASS` only when every check holds, `FAIL` on any contradiction,
  * and `INCONCLUSIVE` when evidence is missing or cannot be reliably extracted.
@@ -32,6 +34,17 @@ export interface FinalResultEvidence {
   readonly labelBSha256: string;
 }
 
+/**
+ * Classification of A's stdout. `ok` carries the single structured result;
+ * `error` is an explicit final error (MCP_UNAVAILABLE / TIMEOUT) and excludes
+ * PASS; `ambiguous` is several distinct results; `missing` is none.
+ */
+export type FinalResultClass =
+  | { readonly kind: 'ok'; readonly result: FinalResultEvidence }
+  | { readonly kind: 'error'; readonly markers: readonly string[] }
+  | { readonly kind: 'ambiguous'; readonly reason: string }
+  | { readonly kind: 'missing' };
+
 export interface DialogueExpectations {
   readonly runId: string;
   readonly aSessionId: string;
@@ -42,7 +55,9 @@ export interface DialogueExpectations {
   readonly since?: string;
   readonly aExitCode?: number | null;
   readonly bExitCode?: number | null;
-  readonly aFinalResult?: FinalResultEvidence | null;
+  readonly aFinalResult?: FinalResultClass | null;
+  /** True when the live run exceeded its time budget (cannot be reverted). */
+  readonly budgetExceeded?: boolean;
   readonly questionMid?: string;
   readonly answerMid?: string;
 }
@@ -72,6 +87,7 @@ export interface DialogueObserved {
   readonly b_inbox_ts: string | null;
   readonly b_send_ts: string | null;
   readonly a_inbox_ts: string | null;
+  readonly a_final_kind: string;
   readonly a_exit_code: number | null;
   readonly b_exit_code: number | null;
 }
@@ -84,7 +100,7 @@ export interface DialogueVerifyResult {
   readonly observed: DialogueObserved;
 }
 
-/** One technical journal event (obfuscated: ids, result, timing). */
+/** One technical journal event (obfuscated: ids, text hash, result, timing). */
 export interface DialogueEvent {
   readonly ts: string;
   readonly event: string;
@@ -93,6 +109,7 @@ export interface DialogueEvent {
   readonly run_id: string;
   readonly mid: string;
   readonly result: string;
+  readonly text_sha256?: string;
   readonly waited_ms?: number;
 }
 
@@ -114,12 +131,9 @@ function optionalExitCode(value: unknown): number | null | undefined {
   return undefined;
 }
 
-function parseFinalResultEvidence(value: unknown): FinalResultEvidence | null | undefined {
-  if (value === null) {
-    return null;
-  }
+function parseFinalResultEvidence(value: unknown): FinalResultEvidence | null {
   if (!isRecord(value)) {
-    return undefined;
+    return null;
   }
   const questionMid = value['questionMid'];
   const answerMid = value['answerMid'];
@@ -132,6 +146,35 @@ function parseFinalResultEvidence(value: unknown): FinalResultEvidence | null | 
     typeof labelBSha256 === 'string'
   ) {
     return { questionMid, answerMid, labelASha256, labelBSha256 };
+  }
+  return null;
+}
+
+function parseFinalResultClass(value: unknown): FinalResultClass | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const kind = value['kind'];
+  if (kind === 'missing') {
+    return { kind: 'missing' };
+  }
+  if (kind === 'ok') {
+    const result = parseFinalResultEvidence(value['result']);
+    return result === null ? undefined : { kind: 'ok', result };
+  }
+  if (kind === 'error') {
+    const markers = value['markers'];
+    if (!Array.isArray(markers) || !markers.every((m) => typeof m === 'string')) {
+      return undefined;
+    }
+    return { kind: 'error', markers: markers as string[] };
+  }
+  if (kind === 'ambiguous') {
+    const reason = value['reason'];
+    if (typeof reason !== 'string') {
+      return undefined;
+    }
+    return { kind: 'ambiguous', reason };
   }
   return undefined;
 }
@@ -167,7 +210,8 @@ export function parseExpectations(value: unknown): DialogueExpectations | null {
     since?: string;
     aExitCode?: number | null;
     bExitCode?: number | null;
-    aFinalResult?: FinalResultEvidence | null;
+    aFinalResult?: FinalResultClass | null;
+    budgetExceeded?: boolean;
     questionMid?: string;
     answerMid?: string;
   } = { runId, aSessionId, bSessionId, aLabelSha256, bLabelSha256 };
@@ -184,11 +228,14 @@ export function parseExpectations(value: unknown): DialogueExpectations | null {
   if (bExitCode !== undefined) {
     result.bExitCode = bExitCode;
   }
-  if ('aFinalResult' in value) {
-    const aFinalResult = parseFinalResultEvidence(value['aFinalResult']);
+  if ('aFinalResult' in value && value['aFinalResult'] !== null) {
+    const aFinalResult = parseFinalResultClass(value['aFinalResult']);
     if (aFinalResult !== undefined) {
       result.aFinalResult = aFinalResult;
     }
+  }
+  if (typeof value['budgetExceeded'] === 'boolean') {
+    result.budgetExceeded = value['budgetExceeded'];
   }
   const questionMid = optionalString(value['questionMid']);
   if (questionMid !== undefined) {
@@ -201,16 +248,32 @@ export function parseExpectations(value: unknown): DialogueExpectations | null {
   return result;
 }
 
+const ERROR_MARKER_RE = /\b(MCP_UNAVAILABLE|TIMEOUT)\b/;
+
 /**
- * Extract A's FINAL STRUCTURED RESULT from raw stdout: the last line that is a
- * JSON object carrying all four keys. Returns null when it cannot be reliably
- * extracted (the caller reports INCONCLUSIVE).
+ * Classify A's stdout:
+ * - an explicit error marker (MCP_UNAVAILABLE/TIMEOUT) anywhere => `error`
+ *   (this excludes PASS even if a structured result is also present);
+ * - exactly one distinct structured result => `ok`;
+ * - several distinct results => `ambiguous`;
+ * - none => `missing`.
+ * Benign service output after the answer is ignored.
  */
-export function parseFinalResult(stdout: string): FinalResultEvidence | null {
-  const lines = stdout.split(/\r?\n/);
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const line = (lines[i] ?? '').trim();
-    if (line === '' || line[0] !== '{') {
+export function classifyFinalResult(stdout: string): FinalResultClass {
+  const results: FinalResultEvidence[] = [];
+  const seen = new Set<string>();
+  const markers = new Set<string>();
+  for (const raw of stdout.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line === '') {
+      continue;
+    }
+    const marker = line.match(ERROR_MARKER_RE);
+    if (marker !== null) {
+      markers.add(marker[1] as string);
+      continue;
+    }
+    if (line[0] !== '{') {
       continue;
     }
     let parsed: unknown;
@@ -232,15 +295,38 @@ export function parseFinalResult(stdout: string): FinalResultEvidence | null {
       typeof labelA === 'string' &&
       typeof labelB === 'string'
     ) {
-      return {
+      const evidence: FinalResultEvidence = {
         questionMid,
         answerMid,
         labelASha256: sha256Hex(labelA),
         labelBSha256: sha256Hex(labelB),
       };
+      const key = JSON.stringify(evidence);
+      if (!seen.has(key)) {
+        seen.add(key);
+        results.push(evidence);
+      }
     }
   }
-  return null;
+  if (markers.size > 0) {
+    return { kind: 'error', markers: [...markers] };
+  }
+  if (results.length === 1) {
+    return { kind: 'ok', result: results[0] as FinalResultEvidence };
+  }
+  if (results.length > 1) {
+    return { kind: 'ambiguous', reason: 'multiple distinct structured results' };
+  }
+  return { kind: 'missing' };
+}
+
+/**
+ * Extract A's FINAL STRUCTURED RESULT, or null when it cannot be reliably
+ * extracted (an explicit error, ambiguity or absence).
+ */
+export function parseFinalResult(stdout: string): FinalResultEvidence | null {
+  const classified = classifyFinalResult(stdout);
+  return classified.kind === 'ok' ? classified.result : null;
 }
 
 /** Read and validate the obfuscated events from one process journal. */
@@ -288,6 +374,7 @@ export function readDialogueEvents(journalDir: string): DialogueEvent[] {
     ) {
       continue;
     }
+    const textSha256 = parsed['text_sha256'];
     const waitedMs = parsed['waited_ms'];
     out.push({
       ts,
@@ -297,6 +384,7 @@ export function readDialogueEvents(journalDir: string): DialogueEvent[] {
       run_id: runId,
       mid,
       result,
+      ...(typeof textSha256 === 'string' ? { text_sha256: textSha256 } : {}),
       ...(typeof waitedMs === 'number' ? { waited_ms: waitedMs } : {}),
     });
   }
@@ -351,6 +439,28 @@ function earliestTs(events: readonly DialogueEvent[]): string | null {
   return bestTs;
 }
 
+/** Compare an event group's recorded text hash with the room message. */
+function checkEventHash(
+  events: readonly DialogueEvent[],
+  expected: string,
+  label: string,
+  reasons: string[],
+  inconclusive: string[],
+): void {
+  if (events.length === 0) {
+    reasons.push(`${label}: no journal evidence`);
+    return;
+  }
+  const withHash = events.find((event) => event.text_sha256 !== undefined);
+  if (withHash === undefined) {
+    inconclusive.push(`${label}: text hash missing from journal`);
+    return;
+  }
+  if (withHash.text_sha256 !== expected) {
+    reasons.push(`${label}: text hash mismatch`);
+  }
+}
+
 export function verifyDialogueExchange(evidence: DialogueEvidence): DialogueVerifyResult {
   const exp = evidence.expectations;
   const reasons: string[] = [];
@@ -395,10 +505,10 @@ export function verifyDialogueExchange(evidence: DialogueEvidence): DialogueVeri
       reasons.push('answer.reply_to does not equal question.mid');
     }
     if (question.session_id !== exp.aSessionId) {
-      reasons.push('question session id does not match A');
+      reasons.push('question session id does not match expectation');
     }
     if (answer.session_id !== exp.bSessionId) {
-      reasons.push('answer session id does not match B');
+      reasons.push('answer session id does not match expectation');
     }
     if (exp.questionMid !== undefined && question.mid !== exp.questionMid) {
       reasons.push('question mid does not match expectation');
@@ -451,12 +561,12 @@ export function verifyDialogueExchange(evidence: DialogueEvidence): DialogueVeri
   const bInbox = evB.filter((e) => e.event === 'inbox' && e.result === 'delivered');
   const bSends = evB.filter((e) => e.event === 'send' && e.result !== 'timeout');
 
-  // Journal session ids must match the room sessions.
-  if (evA.some((e) => e.session_id !== exp.aSessionId)) {
-    reasons.push('journal A session id does not match A');
+  // Session ids from the processes (independent evidence) must match the room.
+  if (question !== undefined && evA.some((e) => e.session_id !== question.session_id)) {
+    reasons.push('journal A session id does not match the question session');
   }
-  if (evB.some((e) => e.session_id !== exp.bSessionId)) {
-    reasons.push('journal B session id does not match B');
+  if (answer !== undefined && evB.some((e) => e.session_id !== answer.session_id)) {
+    reasons.push('journal B session id does not match the answer session');
   }
 
   if (question !== undefined && answer !== undefined) {
@@ -465,24 +575,24 @@ export function verifyDialogueExchange(evidence: DialogueEvidence): DialogueVeri
     const bSendR = bSends.filter((e) => e.mid === answer.mid);
     const aInboxR = aInbox.filter((e) => e.mid === answer.mid);
 
-    if (hasJournalA && aSendQ.length === 0) {
-      reasons.push('journal A has no send evidence for the question');
-    }
-    if (hasJournalB && bInboxQ.length === 0) {
-      reasons.push('journal B has no delivered inbox evidence for the question');
-    }
-    if (hasJournalB && bSendR.length === 0) {
-      reasons.push('journal B has no send evidence for the answer');
-    }
-    if (hasJournalA && aInboxR.length === 0) {
-      reasons.push('journal A has no delivered inbox evidence for the answer');
-    }
     // No second question/answer under a different mid.
     if (aSends.some((e) => e.mid !== question.mid)) {
       reasons.push('journal A shows more than one question');
     }
     if (bSends.some((e) => e.mid !== answer.mid)) {
       reasons.push('journal B shows more than one answer');
+    }
+
+    // Delivery integrity: the recorded text hash must match the room message
+    // in BOTH directions. Only enforced when the journal file exists; a missing
+    // journal is INCONCLUSIVE, not FAIL.
+    if (hasJournalA) {
+      checkEventHash(aSendQ, question.text_sha256, 'journal A send (question)', reasons, inconclusive);
+      checkEventHash(aInboxR, answer.text_sha256, 'journal A inbox (answer)', reasons, inconclusive);
+    }
+    if (hasJournalB) {
+      checkEventHash(bInboxQ, question.text_sha256, 'journal B inbox (question)', reasons, inconclusive);
+      checkEventHash(bSendR, answer.text_sha256, 'journal B send (answer)', reasons, inconclusive);
     }
 
     // Sequence A.send(Q) <= B.inbox(Q) <= B.send(R) <= A.inbox(R).
@@ -502,25 +612,32 @@ export function verifyDialogueExchange(evidence: DialogueEvidence): DialogueVeri
   }
 
   // --- A final structured result ---
-  if (exp.aFinalResult === undefined || exp.aFinalResult === null) {
+  const fr = exp.aFinalResult;
+  if (fr === undefined || fr === null || fr.kind === 'missing') {
     inconclusive.push('A final structured result could not be extracted');
+  } else if (fr.kind === 'error') {
+    reasons.push(`A reported an explicit final error: ${fr.markers.join(',')}`);
+  } else if (fr.kind === 'ambiguous') {
+    inconclusive.push(`A final result is ambiguous: ${fr.reason}`);
   } else {
-    const fr = exp.aFinalResult;
-    if (question !== undefined && fr.questionMid !== question.mid) {
+    if (question !== undefined && fr.result.questionMid !== question.mid) {
       reasons.push('A final result question_mid mismatch');
     }
-    if (answer !== undefined && fr.answerMid !== answer.mid) {
+    if (answer !== undefined && fr.result.answerMid !== answer.mid) {
       reasons.push('A final result answer_mid mismatch');
     }
-    if (fr.labelASha256 !== exp.aLabelSha256) {
+    if (fr.result.labelASha256 !== exp.aLabelSha256) {
       reasons.push('A final result label_a mismatch');
     }
-    if (fr.labelBSha256 !== exp.bLabelSha256) {
+    if (fr.result.labelBSha256 !== exp.bLabelSha256) {
       reasons.push('A final result label_b mismatch');
     }
   }
 
-  // --- exit codes ---
+  // --- exit codes and budget ---
+  if (exp.budgetExceeded === true) {
+    reasons.push('live budget exceeded');
+  }
   if (exp.aExitCode === undefined || exp.aExitCode === null) {
     inconclusive.push('A exit code is unknown');
   } else if (exp.aExitCode !== 0) {
@@ -556,6 +673,7 @@ export function verifyDialogueExchange(evidence: DialogueEvidence): DialogueVeri
       b_inbox_ts: earliestTs(bInbox),
       b_send_ts: earliestTs(bSends),
       a_inbox_ts: earliestTs(aInbox),
+      a_final_kind: fr === undefined || fr === null ? 'absent' : fr.kind,
       a_exit_code: exp.aExitCode ?? null,
       b_exit_code: exp.bExitCode ?? null,
     },

@@ -362,7 +362,7 @@ async function handleSend(
     if (!sameRequestContent(existing, msg)) {
       return reject(id, 'send: conflicting content for the same client_msg_id');
     }
-    logSend(ctx, msg.mid, to, expectsReply, 'idempotent');
+    logSend(ctx, msg.mid, existing.text_sha256, to, expectsReply, 'idempotent');
     return ok(id, sendPayload(existing, true));
   }
 
@@ -394,7 +394,7 @@ async function handleSend(
       // A concurrent identical request owns the slot; wait for it to publish.
       const published = await waitForMessage(ctx, mid, 2000);
       if (published !== null) {
-        logSend(ctx, mid, to, expectsReply, 'idempotent');
+        logSend(ctx, mid, published.text_sha256, to, expectsReply, 'idempotent');
         return ok(id, sendPayload(published, true));
       }
       return reject(id, 'send: concurrent publish did not complete');
@@ -410,17 +410,18 @@ async function handleSend(
     if (!sameRequestContent(outcome.existing, msg)) {
       return reject(id, 'send: conflicting content for the same client_msg_id');
     }
-    logSend(ctx, msg.mid, to, expectsReply, 'idempotent');
+    logSend(ctx, msg.mid, outcome.existing.text_sha256, to, expectsReply, 'idempotent');
     return ok(id, sendPayload(outcome.existing, true));
   }
-  logSend(ctx, msg.mid, to, expectsReply, 'published');
+  logSend(ctx, msg.mid, msg.text_sha256, to, expectsReply, 'published');
   return ok(id, sendPayload(msg, false));
 }
 
-/** Append a `send` event (obfuscated: ids and result only, no text). */
+/** Append a `send` event (obfuscated: ids, text hash and result only). */
 function logSend(
   ctx: DialogueContext,
   mid: string,
+  textSha256: string,
   to: Profile,
   expectsReply: boolean,
   result: string,
@@ -432,6 +433,7 @@ function logSend(
     session_id: ctx.sessionId,
     run_id: ctx.runId,
     mid,
+    text_sha256: textSha256,
     to,
     expects_reply: expectsReply,
     result,

@@ -9,7 +9,7 @@
  *
  * It is NOT a model and NOT part of the product; it never counts as D6.
  */
-import { readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { initializeClient, StdioClient, type RpcMessage } from '../src/stdio-client.js';
 
@@ -36,6 +36,13 @@ function hexLabels(text: string): string[] {
 }
 
 async function main(): Promise<void> {
+  // Test hook: record each invocation so the R2.1 concurrency test can count
+  // exactly how many provider-equivalent processes were spawned.
+  const counter = process.env['CONCLAVE_STUB_COUNTER'];
+  if (counter !== undefined && counter !== '') {
+    appendFileSync(counter, `${process.env['CONCLAVE_PROFILE'] ?? '?'}\n`, 'utf8');
+  }
+
   const task = process.argv[process.argv.length - 1] ?? '';
   const cwd = process.cwd();
   const config = JSON.parse(readFileSync(path.join(cwd, 'opencode.json'), 'utf8')) as OpenCodeConfig;

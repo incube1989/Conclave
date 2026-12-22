@@ -21,12 +21,22 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  parseFinalResult,
+  classifyFinalResult,
   verifyDialogueExchange,
   type DialogueExpectations,
   type DialogueVerifyResult,
@@ -243,6 +253,41 @@ function hasLiveRun(meta: RunMeta): boolean {
   return existsSync(evidencePath(meta));
 }
 
+function launchMarkerPath(meta: RunMeta): string {
+  return path.join(meta.out_dir, 'live.lock');
+}
+
+/**
+ * Atomically reserve the right to launch (R2.1). The marker is created with an
+ * exclusive open BEFORE spawning, so two concurrent --live invocations cannot
+ * both spend quota. A failed/interrupted run still leaves the marker, so a new
+ * experiment requires a new run_id.
+ */
+function claimLaunch(meta: RunMeta, since: string): boolean {
+  const marker = launchMarkerPath(meta);
+  mkdirSync(path.dirname(marker), { recursive: true });
+  let fd: number;
+  try {
+    fd = openSync(marker, 'wx');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      return false;
+    }
+    throw error;
+  }
+  try {
+    writeFileSync(
+      fd,
+      JSON.stringify({ since, pid: process.pid, claimed_at: new Date().toISOString() }) + '\n',
+      'utf8',
+    );
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  return true;
+}
+
 async function preflightProfile(meta: RunMeta, profile: Profile): Promise<void> {
   const preflightJournal = mkdtempSync(path.join(tmpdir(), 'conclave-preflight-'));
   const client = new StdioClient({
@@ -339,6 +384,7 @@ function buildExpectations(
   aFinalStdout: string,
   aExitCode: number | null,
   bExitCode: number | null,
+  budgetExceeded: boolean,
 ): DialogueExpectations {
   const run = listMessages(meta.room_dir).filter((m) => m.run_id === meta.run_id);
   const question = run.find(
@@ -356,7 +402,8 @@ function buildExpectations(
     since,
     aExitCode,
     bExitCode,
-    aFinalResult: parseFinalResult(aFinalStdout),
+    aFinalResult: classifyFinalResult(aFinalStdout),
+    budgetExceeded,
     ...(question !== undefined ? { questionMid: question.mid } : {}),
     ...(answer !== undefined ? { answerMid: answer.mid } : {}),
   };
@@ -376,9 +423,12 @@ function statusExitCode(status: DialogueVerifyResult['status']): number {
 }
 
 async function live(meta: RunMeta, srcBinOverride: string | undefined): Promise<number> {
-  if (hasLiveRun(meta)) {
+  const since = new Date().toISOString();
+  // Reserve the launch BEFORE spawning: atomic, so concurrent --live cannot
+  // both spend quota (R2.1).
+  if (!claimLaunch(meta, since)) {
     process.stderr.write(
-      `dialogue-stand: run ${meta.run_id} already has a live result; refusing a second paid launch\n`,
+      `dialogue-stand: run ${meta.run_id} is already launched; refusing a second paid launch (use a new run_id)\n`,
     );
     return 2;
   }
@@ -386,7 +436,6 @@ async function live(meta: RunMeta, srcBinOverride: string | undefined): Promise<
   console.log(`[live] launching pair in ${resolveRunDir(meta.run_id)}`);
   console.log(`[live] src bin: ${srcBin} | budget: ${meta.timeout_ms} ms | two runs spend quota`);
 
-  const since = new Date().toISOString();
   const aLabel = randomBytes(16).toString('hex');
   const bLabel = randomBytes(16).toString('hex');
   const taskAText = taskA(meta, aLabel);
@@ -415,6 +464,7 @@ async function live(meta: RunMeta, srcBinOverride: string | undefined): Promise<
     a.stdout,
     aResult.code,
     bResult.code,
+    timedOut,
   );
   // Minimal structured evidence only (ids + label hashes); no prompts, no stdout.
   writeJson(evidencePath(meta), expectations);

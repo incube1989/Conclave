@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { parseFinalResult, verifyDialogueExchange } from '../src/dialogue-verify.js';
+import { classifyFinalResult, verifyDialogueExchange } from '../src/dialogue-verify.js';
 import { sha256Hex } from '../src/journal.js';
 import { listMessages } from '../src/room.js';
 import { initializeClient, StdioClient, type RpcMessage } from '../src/stdio-client.js';
@@ -338,7 +338,7 @@ test('D4e: evidence-based verification passes for a real exchange and fails on t
       since,
       aExitCode: 0,
       bExitCode: 0,
-      aFinalResult: parseFinalResult(aStdout),
+      aFinalResult: classifyFinalResult(aStdout),
       questionMid: qMid,
       answerMid: rMid,
     };

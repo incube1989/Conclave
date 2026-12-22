@@ -17,6 +17,7 @@ import {
   type DialogueContext,
 } from '../src/dialogue.js';
 import {
+  classifyFinalResult,
   parseFinalResult,
   verifyDialogueExchange,
   type DialogueEvidence,
@@ -407,10 +408,10 @@ function seedExchange(base: string, runId: string): Seed {
   });
   publishMessage(room, q);
   publishMessage(room, r);
-  appendEvent(journalA, { ts: at(1), event: 'send', profile: 'A', session_id: 'sess-a', run_id: runId, mid: q.mid, result: 'published' });
-  appendEvent(journalB, { ts: at(2), event: 'inbox', profile: 'B', session_id: 'sess-b', run_id: runId, mid: q.mid, result: 'delivered' });
-  appendEvent(journalB, { ts: at(3), event: 'send', profile: 'B', session_id: 'sess-b', run_id: runId, mid: r.mid, result: 'published' });
-  appendEvent(journalA, { ts: at(4), event: 'inbox', profile: 'A', session_id: 'sess-a', run_id: runId, mid: r.mid, result: 'delivered' });
+  appendEvent(journalA, { ts: at(1), event: 'send', profile: 'A', session_id: 'sess-a', run_id: runId, mid: q.mid, text_sha256: q.text_sha256, result: 'published' });
+  appendEvent(journalB, { ts: at(2), event: 'inbox', profile: 'B', session_id: 'sess-b', run_id: runId, mid: q.mid, text_sha256: q.text_sha256, result: 'delivered' });
+  appendEvent(journalB, { ts: at(3), event: 'send', profile: 'B', session_id: 'sess-b', run_id: runId, mid: r.mid, text_sha256: r.text_sha256, result: 'published' });
+  appendEvent(journalA, { ts: at(4), event: 'inbox', profile: 'A', session_id: 'sess-a', run_id: runId, mid: r.mid, text_sha256: r.text_sha256, result: 'delivered' });
   return { room, journalA, journalB, q, r };
 }
 
@@ -425,10 +426,13 @@ function evidenceFor(seed: Seed, runId: string, overrides: Partial<DialogueExpec
     aExitCode: 0,
     bExitCode: 0,
     aFinalResult: {
-      questionMid: seed.q.mid,
-      answerMid: seed.r.mid,
-      labelASha256: A_LABEL_SHA,
-      labelBSha256: B_LABEL_SHA,
+      kind: 'ok',
+      result: {
+        questionMid: seed.q.mid,
+        answerMid: seed.r.mid,
+        labelASha256: A_LABEL_SHA,
+        labelBSha256: B_LABEL_SHA,
+      },
     },
     questionMid: seed.q.mid,
     answerMid: seed.r.mid,
@@ -500,7 +504,7 @@ test('verify: journal without the send event is FAIL', () => {
     appendEvent(emptyA, { ts: at(1), event: 'inbox', profile: 'A', session_id: 'sess-a', run_id: 'run-ne', mid: 'm-none', result: 'delivered' });
     const result = verifyDialogueExchange({ ...evidenceFor(seed, 'run-ne'), journalA: emptyA });
     assert.equal(result.status, 'FAIL');
-    assert.ok(result.reasons.some((r) => r.includes('journal A has no send evidence')));
+    assert.ok(result.reasons.some((r) => r.includes('journal A send (question): no journal evidence')));
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
@@ -512,8 +516,8 @@ test('verify: out-of-order journal is FAIL', () => {
     const seed = seedExchange(base, 'run-vo');
     // Rewrite journal B with the answer sent BEFORE the question was received.
     const journalB = path.join(base, 'journal-b-2');
-    appendEvent(journalB, { ts: at(2), event: 'send', profile: 'B', session_id: 'sess-b', run_id: 'run-vo', mid: seed.r.mid, result: 'published' });
-    appendEvent(journalB, { ts: at(3), event: 'inbox', profile: 'B', session_id: 'sess-b', run_id: 'run-vo', mid: seed.q.mid, result: 'delivered' });
+    appendEvent(journalB, { ts: at(2), event: 'send', profile: 'B', session_id: 'sess-b', run_id: 'run-vo', mid: seed.r.mid, text_sha256: seed.r.text_sha256, result: 'published' });
+    appendEvent(journalB, { ts: at(3), event: 'inbox', profile: 'B', session_id: 'sess-b', run_id: 'run-vo', mid: seed.q.mid, text_sha256: seed.q.text_sha256, result: 'delivered' });
     const result = verifyDialogueExchange({ ...evidenceFor(seed, 'run-vo'), journalB });
     assert.equal(result.status, 'FAIL');
     assert.ok(result.reasons.some((r) => r.includes('answered before receiving')));
@@ -569,6 +573,104 @@ test('verify: duplicate answer is FAIL', () => {
     );
     const result = verifyDialogueExchange(evidenceFor(seed, 'run-vd'));
     assert.equal(result.status, 'FAIL');
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('verify (R1.1): explicit final error excludes PASS', () => {
+  const base = tmpDir('conclave-verify-r11-');
+  try {
+    const seed = seedExchange(base, 'run-r11');
+    for (const markers of [['MCP_UNAVAILABLE'], ['TIMEOUT']] as const) {
+      const result = verifyDialogueExchange(
+        evidenceFor(seed, 'run-r11', { aFinalResult: { kind: 'error', markers: [...markers] } }),
+      );
+      assert.equal(result.status, 'FAIL');
+      assert.ok(result.reasons.some((r) => r.includes('explicit final error')));
+    }
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('verify (R1.1): ambiguous final result is INCONCLUSIVE', () => {
+  const base = tmpDir('conclave-verify-r11b-');
+  try {
+    const seed = seedExchange(base, 'run-r11b');
+    const result = verifyDialogueExchange(
+      evidenceFor(seed, 'run-r11b', { aFinalResult: { kind: 'ambiguous', reason: 'multiple distinct structured results' } }),
+    );
+    assert.equal(result.status, 'INCONCLUSIVE');
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('classifyFinalResult (R1.1): markers, contradiction, ambiguity, service output', () => {
+  const good =
+    `{"question_mid":"m1","answer_mid":"m2","label_a":"${A_LABEL}","label_b":"${B_LABEL}"}`;
+  assert.equal(classifyFinalResult('MCP_UNAVAILABLE').kind, 'error');
+  assert.equal(classifyFinalResult('TIMEOUT').kind, 'error');
+  assert.equal(classifyFinalResult(`${good}\nMCP_UNAVAILABLE`).kind, 'error');
+  assert.equal(classifyFinalResult(`${good}\nusage: tokens 12, session ended`).kind, 'ok');
+  assert.equal(classifyFinalResult('nothing here').kind, 'missing');
+  const two = `${good}\n{"question_mid":"m9","answer_mid":"m8","label_a":"${A_LABEL}","label_b":"${B_LABEL}"}`;
+  assert.equal(classifyFinalResult(two).kind, 'ambiguous');
+});
+
+test('verify (R1.2): tampered inbox text hash is FAIL', () => {
+  const base = tmpDir('conclave-verify-r12-');
+  try {
+    const seed = seedExchange(base, 'run-r12');
+    const journalA = path.join(base, 'journal-a-2');
+    appendEvent(journalA, { ts: at(1), event: 'send', profile: 'A', session_id: 'sess-a', run_id: 'run-r12', mid: seed.q.mid, text_sha256: seed.q.text_sha256, result: 'published' });
+    appendEvent(journalA, { ts: at(4), event: 'inbox', profile: 'A', session_id: 'sess-a', run_id: 'run-r12', mid: seed.r.mid, text_sha256: '0'.repeat(64), result: 'delivered' });
+    const result = verifyDialogueExchange({ ...evidenceFor(seed, 'run-r12'), journalA });
+    assert.equal(result.status, 'FAIL');
+    assert.ok(result.reasons.some((r) => r.includes('journal A inbox (answer): text hash mismatch')));
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('verify (R1.2): missing text hash in journal is INCONCLUSIVE', () => {
+  const base = tmpDir('conclave-verify-r12b-');
+  try {
+    const seed = seedExchange(base, 'run-r12b');
+    const journalA = path.join(base, 'journal-a-3');
+    appendEvent(journalA, { ts: at(1), event: 'send', profile: 'A', session_id: 'sess-a', run_id: 'run-r12b', mid: seed.q.mid, result: 'published' });
+    appendEvent(journalA, { ts: at(4), event: 'inbox', profile: 'A', session_id: 'sess-a', run_id: 'run-r12b', mid: seed.r.mid, result: 'delivered' });
+    const result = verifyDialogueExchange({ ...evidenceFor(seed, 'run-r12b'), journalA });
+    assert.equal(result.status, 'INCONCLUSIVE');
+    assert.ok(result.inconclusive.some((r) => r.includes('text hash missing')));
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('verify (R1.2): journal session differing from the room is FAIL', () => {
+  const base = tmpDir('conclave-verify-sess-');
+  try {
+    const seed = seedExchange(base, 'run-sess');
+    const journalA = path.join(base, 'journal-a-4');
+    appendEvent(journalA, { ts: at(1), event: 'send', profile: 'A', session_id: 'OTHER', run_id: 'run-sess', mid: seed.q.mid, text_sha256: seed.q.text_sha256, result: 'published' });
+    appendEvent(journalA, { ts: at(4), event: 'inbox', profile: 'A', session_id: 'OTHER', run_id: 'run-sess', mid: seed.r.mid, text_sha256: seed.r.text_sha256, result: 'delivered' });
+    const result = verifyDialogueExchange({ ...evidenceFor(seed, 'run-sess'), journalA });
+    assert.equal(result.status, 'FAIL');
+    assert.ok(result.reasons.some((r) => r.includes('journal A session id does not match')));
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('verify (R2.1): budgetExceeded forces FAIL and cannot be reverted', () => {
+  const base = tmpDir('conclave-verify-budget-');
+  try {
+    const seed = seedExchange(base, 'run-budget');
+    const result = verifyDialogueExchange(evidenceFor(seed, 'run-budget', { budgetExceeded: true }));
+    assert.equal(result.status, 'FAIL');
+    assert.ok(result.reasons.some((r) => r.includes('budget exceeded')));
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
