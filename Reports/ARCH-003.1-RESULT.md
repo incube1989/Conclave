@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| Задача | [`Tasks/ARCH-003.1_SOURCECRAFT_MCP_PROBE.md`](../Tasks/ARCH-003.1_SOURCECRAFT_MCP_PROBE.md) |
+| Задача | [`Tasks/Archive/ARCH-003.1_SOURCECRAFT_MCP_PROBE.md`](../Tasks/Archive/ARCH-003.1_SOURCECRAFT_MCP_PROBE.md) |
 | Фаза | Integration Spike |
 | Дата (UTC) | 2026-12-22 |
 | Ветка | `spike/ARCH-003.1-sourcecraft-mcp` |

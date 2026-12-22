@@ -43,7 +43,7 @@
 | POC-08 | Ресурсы и экономика (0/1/3 активных) | NOT RUN |
 | POC-09 | Повреждение последовательности доставки | NOT RUN |
 
-Первый срез: [`Tasks/ARCH-003.1_SOURCECRAFT_MCP_PROBE.md`](../Tasks/ARCH-003.1_SOURCECRAFT_MCP_PROBE.md) — статус `ACCEPTED` (S1–S5 `PASS` 14/14; S6 `PASS` на macOS arm64 / `src` 0.0.136 / OpenCode 2.0.27 / профиль B; Windows `NOT RUN`). Результат — [`Reports/ARCH-003.1-RESULT.md`](../Reports/ARCH-003.1-RESULT.md).
+Первый срез: [`Tasks/Archive/ARCH-003.1_SOURCECRAFT_MCP_PROBE.md`](../Tasks/Archive/ARCH-003.1_SOURCECRAFT_MCP_PROBE.md) — статус `ACCEPTED` (S1–S5 `PASS` 14/14; S6 `PASS` на macOS arm64 / `src` 0.0.136 / OpenCode 2.0.27 / профиль B; Windows `NOT RUN`). Результат — [`Reports/ARCH-003.1-RESULT.md`](../Reports/ARCH-003.1-RESULT.md).
 
 ## 4. Приёмочные тесты
 
@@ -51,7 +51,7 @@
 
 ## 5. Следующий шаг
 
-1. Подготовить отдельное ТЗ на обмен вопрос/ответ двух независимых клиентов через общую комнату (следующий срез после принятого ARCH-003.1).
+1. Выполнить [ARCH-003.2 · Диалог двух агентов](../Tasks/ARCH-003.2_TWO_AGENT_DIALOGUE.md) в отдельной ветке. ТЗ готово, D1–D6 — `NOT RUN`.
 2. POC-02/TC-02 остаются `NOT RUN`: успешный S6 их не закрывает (нужны двусторонний MCP, wake/resume, нативные субагенты).
 
 ## 6. Открытые решения

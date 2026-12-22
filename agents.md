@@ -15,7 +15,8 @@ Conclave — локальный мессенджер для людей и нез
 Проект на стадии **Integration Spike** (диагностические POC). Продуктовая реализация не начата и не разрешена до отдельного решения (D3).
 
 - Все POC (POC-01…09) и приёмочные тесты (TC-01…18) в статусе `NOT RUN`.
-- Первый исполняемый срез — [`Tasks/ARCH-003.1_SOURCECRAFT_MCP_PROBE.md`](Tasks/ARCH-003.1_SOURCECRAFT_MCP_PROBE.md).
+- Текущая задача — [ARCH-003.2 · Диалог двух агентов](Tasks/ARCH-003.2_TWO_AGENT_DIALOGUE.md).
+- Первый принятый срез — [`Tasks/Archive/ARCH-003.1_SOURCECRAFT_MCP_PROBE.md`](Tasks/Archive/ARCH-003.1_SOURCECRAFT_MCP_PROBE.md).
 - Не добавлять SQLite, браузерный UI, очередь, Runner, автопробуждение и полноценные роли до отдельного ТЗ.
 
 ## 3. Карта репозитория
