@@ -202,6 +202,18 @@ test('classifyA2Result (R3/R3.1): only a CONFIRMED tagged answer is accepted', (
     classifyA2Result(JSON.stringify({ ...(JSON.parse(good) as Record<string, unknown>), role: 'tool' })).kind,
     'unknown',
   );
+  // R3.3: classify the SOURCE before the CONTENT — a tagged object carrying a
+  // conflicting `type` marker is never accepted, wherever the fields sit.
+  const goodObj = JSON.parse(good) as Record<string, unknown>;
+  assert.equal(classifyA2Result(JSON.stringify({ ...goodObj, type: 'tool_result' })).kind, 'unknown');
+  assert.equal(classifyA2Result(JSON.stringify({ ...goodObj, type: 'mystery_event' })).kind, 'unknown');
+  // Unified rules: the same object inside a JSON string line is also rejected.
+  assert.equal(
+    classifyA2Result(JSON.stringify(JSON.stringify({ ...goodObj, type: 'tool_result' }))).kind,
+    'unknown',
+  );
+  // A `type` marker excludes the direct contract form even when the type is allowed.
+  assert.equal(classifyA2Result(JSON.stringify({ ...goodObj, type: 'message' })).kind, 'unknown');
   // Error markers exclude PASS.
   assert.equal(classifyA2Result('MCP_UNAVAILABLE').kind, 'error');
   assert.equal(classifyA2Result(`${good}\nTIMEOUT`).kind, 'error');

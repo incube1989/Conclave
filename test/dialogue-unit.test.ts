@@ -5,7 +5,7 @@
  * evidence-based exchange verification and the handler's validation rules.
  */
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -33,6 +33,7 @@ import {
   publishMessage,
   readMessage,
   sameRequestContent,
+  scrubRoomSecret,
   type RoomMessage,
 } from '../src/room.js';
 import type { RpcResponse } from '../src/rpc.js';
@@ -234,6 +235,36 @@ test('room: listMessages is oldest-first and ignores temp/claim files', () => {
     assert.equal(msgs[1]?.text, 'second');
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('room: scrubRoomSecret removes a leaked secret and flags a failed cleanup (R4.2/R4.3)', () => {
+  const base = tmpDir('conclave-scrub-');
+  const room = path.join(base, 'room');
+  mkdirSync(room, { recursive: true });
+  const secret = 'deadbeefdeadbeefdeadbeefdeadbeef';
+  try {
+    // Absent secret: nothing to do.
+    writeFileSync(path.join(room, 'plain.json'), JSON.stringify({ text: 'no secret here' }), 'utf8');
+    assert.deepEqual(scrubRoomSecret(room, secret), { leaked: false, residual: false });
+    // Present secret (with a prefix boundary): the whole file is removed.
+    const leakFile = path.join(room, 'leak.json');
+    writeFileSync(leakFile, JSON.stringify({ text: `ID-${secret}` }), 'utf8');
+    assert.deepEqual(scrubRoomSecret(room, secret), { leaked: true, residual: false });
+    assert.ok(!existsSync(leakFile), 'the leaking file is removed');
+    assert.ok(existsSync(path.join(room, 'plain.json')), 'unrelated files are kept');
+    // Present secret that CANNOT be removed: a failed cleanup is never success.
+    const stuckFile = path.join(room, 'stuck.json');
+    writeFileSync(stuckFile, JSON.stringify({ text: secret }), 'utf8');
+    chmodSync(room, 0o555); // read+execute only: unlinking fails
+    try {
+      assert.deepEqual(scrubRoomSecret(room, secret), { leaked: true, residual: true });
+    } finally {
+      chmodSync(room, 0o755);
+    }
+    assert.ok(existsSync(stuckFile), 'the unremovable file is left in place, never reported as cleaned');
+  } finally {
+    rmSync(base, { recursive: true, force: true });
   }
 });
 

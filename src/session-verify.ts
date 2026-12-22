@@ -99,6 +99,12 @@ export interface ResumeExpectations {
    */
   readonly labelViolation?: string;
   /**
+   * Set by the stand when a leaked label could NOT be fully scrubbed from the
+   * synthetic room (cleanup incomplete) — R4.3. A failed cleanup is never
+   * reported as success.
+   */
+  readonly roomLabelResidual?: boolean;
+  /**
    * Set by the stand when the scenario did not run to completion (unknown
    * stream id, no signal, budget). Such a run is INCONCLUSIVE, never PASS.
    */
@@ -260,15 +266,27 @@ interface LineCandidates {
 
 /**
  * Extract final-answer candidates from ONE parsed line using a POSITIVE
- * allow-list (R3.2): only the forms documented above are confirmed. Anything
- * else is not a source; a tagged result found only there is `unconfirmed`.
+ * allow-list (R3.2/R3.3): the SOURCE is classified BEFORE the CONTENT. A bare
+ * JSON string line is unwrapped and re-classified by the SAME rules, so strings
+ * and objects are treated identically. Only two confirmed sources exist:
+ *   1. the direct contract form — the object itself is tagged AND carries no
+ *      conflicting source marker (`type`/non-assistant `role`); or
+ *   2. an ALLOWED envelope — `type` is in the positive list and `role` is not a
+ *      non-assistant role — carrying a tagged JSON string in a text-like field.
+ * Any present `type` that is not in the list, and any non-assistant `role`,
+ * excludes a confirmed answer REGARDLESS of where the tagged fields are placed.
  */
-function extractLineCandidates(parsed: unknown): LineCandidates {
-  // Form 2: the whole line is a JSON string carrying a tagged object.
+function extractLineCandidates(parsed: unknown, depth = 0): LineCandidates {
+  // A bare JSON string line: unwrap once and apply the SAME rules (unified).
   if (typeof parsed === 'string') {
+    if (depth > 0) {
+      return { candidates: [], unconfirmed: false };
+    }
     const inner = tryParseJson(parsed);
-    const tagged = isRecord(inner) ? parseTaggedResult(inner) : null;
-    return { candidates: tagged !== null ? [tagged] : [], unconfirmed: false };
+    if (inner === null) {
+      return { candidates: [], unconfirmed: false };
+    }
+    return extractLineCandidates(inner, depth + 1);
   }
   if (!isRecord(parsed)) {
     return { candidates: [], unconfirmed: false };
@@ -278,31 +296,36 @@ function extractLineCandidates(parsed: unknown): LineCandidates {
   if (typeof role === 'string' && NON_ASSISTANT_ROLES.has(role.toLowerCase())) {
     return { candidates: [], unconfirmed: containsTagged(parsed) };
   }
-  // Form 1: the object is itself tagged (contract form, no envelope).
-  const direct = parseTaggedResult(parsed);
-  if (direct !== null) {
-    return { candidates: [direct], unconfirmed: false };
-  }
-  // Form 3: only an ALLOWED envelope type may carry a tagged result in a field.
-  const type = parsed['type'];
-  if (typeof type !== 'string' || !ANSWER_ENVELOPE_TYPES.has(type.toLowerCase())) {
-    return { candidates: [], unconfirmed: containsTagged(parsed) };
-  }
-  const candidates: A2FinalResult[] = [];
-  for (const key of TEXT_FIELD_KEYS) {
-    const value = parsed[key];
-    if (typeof value === 'string') {
-      const inner = tryParseJson(value);
-      if (isRecord(inner)) {
-        const tagged = parseTaggedResult(inner);
-        if (tagged !== null) {
-          candidates.push(tagged);
+  // R3.3: if a `type` marker is present it MUST be an ALLOWED envelope, checked
+  // BEFORE the result is parsed. An unknown or explicitly-invalid source excludes
+  // a confirmed answer whatever the placement of the tagged fields.
+  if (Object.prototype.hasOwnProperty.call(parsed, 'type')) {
+    const type = parsed['type'];
+    if (typeof type !== 'string' || !ANSWER_ENVELOPE_TYPES.has(type.toLowerCase())) {
+      return { candidates: [], unconfirmed: containsTagged(parsed) };
+    }
+    // Allowed envelope: the tagged result must sit in a text-like field.
+    const candidates: A2FinalResult[] = [];
+    for (const key of TEXT_FIELD_KEYS) {
+      const value = parsed[key];
+      if (typeof value === 'string') {
+        const inner = tryParseJson(value);
+        if (isRecord(inner)) {
+          const tagged = parseTaggedResult(inner);
+          if (tagged !== null) {
+            candidates.push(tagged);
+          }
         }
       }
     }
+    return candidates.length > 0
+      ? { candidates, unconfirmed: false }
+      : { candidates: [], unconfirmed: containsTagged(parsed) };
   }
-  if (candidates.length > 0) {
-    return { candidates, unconfirmed: false };
+  // No conflicting source marker: accept ONLY the direct contract form (R3.3).
+  const direct = parseTaggedResult(parsed);
+  if (direct !== null) {
+    return { candidates: [direct], unconfirmed: false };
   }
   return { candidates: [], unconfirmed: containsTagged(parsed) };
 }
@@ -687,6 +710,8 @@ export function parseResumeExpectations(value: unknown): ResumeExpectations | nu
     questionMid?: string;
     answerMid?: string;
     a2ConclusionLabelLeak?: boolean;
+    labelViolation?: string;
+    roomLabelResidual?: boolean;
     aborted?: string;
   } = {
     runId,
@@ -738,6 +763,13 @@ export function parseResumeExpectations(value: unknown): ResumeExpectations | nu
   }
   if (typeof value['a2ConclusionLabelLeak'] === 'boolean') {
     result.a2ConclusionLabelLeak = value['a2ConclusionLabelLeak'];
+  }
+  const labelViolation = optionalString(value['labelViolation']);
+  if (labelViolation !== undefined) {
+    result.labelViolation = labelViolation;
+  }
+  if (typeof value['roomLabelResidual'] === 'boolean') {
+    result.roomLabelResidual = value['roomLabelResidual'];
   }
   const aborted = optionalString(value['aborted']);
   if (aborted !== undefined) {
@@ -892,10 +924,18 @@ export function verifySessionResume(evidence: ResumeEvidence): ResumeVerifyResul
   // R4.2/R6.2: a broken control-label invariant is an ESTABLISHED violation =>
   // FAIL. It can never be reverted to PASS on re-verification.
   if (exp.labelViolation !== undefined && exp.labelViolation !== '') {
+    const reasons = [`control-label violation: ${exp.labelViolation}`];
+    if (exp.roomLabelResidual === true) {
+      reasons.push('the memory label could not be scrubbed from the synthetic room');
+    }
+    return { status: 'FAIL', ok: false, reasons, inconclusive: [], observed: minimalObserved() };
+  }
+  // R4.3: an incomplete cleanup is a violation on its own.
+  if (exp.roomLabelResidual === true) {
     return {
       status: 'FAIL',
       ok: false,
-      reasons: [`control-label violation: ${exp.labelViolation}`],
+      reasons: ['the memory label could not be scrubbed from the synthetic room'],
       inconclusive: [],
       observed: minimalObserved(),
     };

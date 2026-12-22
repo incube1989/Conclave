@@ -262,6 +262,11 @@ async function runA1(cwd: string, message: string): Promise<void> {
     const memory: StreamMemory = { label1, questionMid: String(q.mid ?? '') };
     writeStream(id, { profile: 'A', memory });
     emit({ type: 'result', role: 'A1', question_mid: memory.questionMid });
+    if (process.env['CONCLAVE_STUB_FAIL_AFTER_QUESTION'] === '1') {
+      // R4.3 fixture: publish the (possibly leaking) question, then fail the
+      // child so cleanup must still run on a non-zero-exit path.
+      throw new Error('stub: injected failure after publishing the question');
+    }
   } finally {
     client.end();
     await client.waitExit();

@@ -57,7 +57,6 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
-  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -70,7 +69,7 @@ import { readDialogueEvents } from '../src/dialogue-verify.js';
 import { buildShapeReport } from '../src/json-shape.js';
 import { sha256Hex } from '../src/journal.js';
 import { ProcessSampler, readProcInfo, type ProcessLifecycle } from '../src/proc-info.js';
-import { listMessages } from '../src/room.js';
+import { listMessages, scrubRoomSecret } from '../src/room.js';
 import {
   classifyA2Result,
   extractStreamId,
@@ -586,6 +585,7 @@ function buildExpectations(
   budgetExceeded: boolean,
   aborted: string | undefined,
   labelViolation: string | undefined,
+  roomLabelResidual: boolean,
 ): ResumeExpectations {
   const run = listMessages(meta.room_dir).filter((m) => m.run_id === meta.run_id);
   const question = run.find(
@@ -632,6 +632,7 @@ function buildExpectations(
     budgetExceeded,
     ...(conclusionLabelLeak ? { a2ConclusionLabelLeak: true } : {}),
     ...(labelViolation !== undefined ? { labelViolation } : {}),
+    ...(roomLabelResidual ? { roomLabelResidual: true } : {}),
     ...(question !== undefined ? { questionMid: question.mid } : {}),
     ...(answer !== undefined ? { answerMid: answer.mid } : {}),
     ...(aborted !== undefined ? { aborted } : {}),
@@ -691,33 +692,6 @@ interface LabelCheck {
    * message (`no question`/`no linked answer`) is NOT a violation (INCONCLUSIVE).
    */
   readonly violation: boolean;
-}
-
-/**
- * R4.2: remove every room message that carries the raw memory label, so the
- * secret is not stored any further. The anonymized violation is kept separately
- * in evidence.json (a sanitized description, never the raw label).
- */
-function scrubRoomLabels(meta: RunMeta, label: string): number {
-  if (label === '' || !existsSync(meta.room_dir)) {
-    return 0;
-  }
-  let removed = 0;
-  for (const name of readdirSync(meta.room_dir)) {
-    if (!name.endsWith('.json')) {
-      continue;
-    }
-    const file = path.join(meta.room_dir, name);
-    try {
-      if (readFileSync(file, 'utf8').includes(label)) {
-        rmSync(file, { force: true });
-        removed += 1;
-      }
-    } catch {
-      // Best effort: a message we cannot read/remove is left as-is.
-    }
-  }
-  return removed;
 }
 
 /**
@@ -820,6 +794,14 @@ async function live(
     readonly labelViolation?: string | undefined;
   }): number => {
     clearTimeout(budgetTimer);
+    // R4.3: room label hygiene is enforced CENTRALLY on EVERY normal termination,
+    // whatever the stop reason — no early return can bypass it. A leaked memory
+    // label is scrubbed and recorded as an anonymized violation; a cleanup that
+    // could not remove the label is NEVER reported as success.
+    const hygiene = scrubRoomSecret(meta.room_dir, labels.label1);
+    const labelViolation =
+      opts.labelViolation ??
+      (hygiene.leaked ? 'the synthetic room contained the memory label (label1)' : undefined);
     const expectations = buildExpectations(
       meta,
       since,
@@ -829,7 +811,8 @@ async function live(
       opts.a2Stdout,
       opts.budgetExceeded,
       opts.aborted,
-      opts.labelViolation,
+      labelViolation,
+      hygiene.residual,
     );
     writeJson(evidencePath(meta), expectations);
     // R3: sanitized JSON shape diagnostics (names/types only, no values).
@@ -903,12 +886,11 @@ async function live(
     return finish({ streams: { ...emptyStreams, a1Id }, exits, a2Stdout: '', budgetExceeded: cancelled, aborted: 'A1 did not publish exactly one valid question' });
   }
   // R6.1/R4.2: reject a leaking/incomplete question BEFORE spending B quota.
-  // A raw `includes` (no token boundaries) catches an embedded memory label;
-  // scrub it from the synthetic room and keep only the FACT of the violation.
+  // A raw `includes` (no token boundaries) catches an embedded memory label; the
+  // centralized cleanup in `finish` scrubs it and keeps only the FACT.
   const qLabel = questionLabelCheck(meta, labels);
   if (!qLabel.ok) {
     if (qLabel.violation) {
-      scrubRoomLabels(meta, labels.label1);
       return finish({ streams: { ...emptyStreams, a1Id }, exits, a2Stdout: '', budgetExceeded: cancelled, aborted: undefined, labelViolation: `question rejected before B: ${qLabel.reason}` });
     }
     return finish({ streams: { ...emptyStreams, a1Id }, exits, a2Stdout: '', budgetExceeded: cancelled, aborted: `A1 question rejected before B: ${qLabel.reason}` });
@@ -951,7 +933,6 @@ async function live(
   const rLabel = answerLabelCheck(meta, labels);
   if (!rLabel.ok) {
     if (rLabel.violation) {
-      scrubRoomLabels(meta, labels.label1);
       return finish({ streams: { a1Id, a2Id: '', bId }, exits, a2Stdout: '', budgetExceeded: cancelled, aborted: undefined, labelViolation: `answer rejected before A2: ${rLabel.reason}` });
     }
     return finish({ streams: { a1Id, a2Id: '', bId }, exits, a2Stdout: '', budgetExceeded: cancelled, aborted: `B answer rejected before A2: ${rLabel.reason}` });

@@ -263,6 +263,65 @@ export function listMessages(roomDir: string): RoomMessage[] {
   return out;
 }
 
+/** Outcome of removing a raw secret from a room directory (R4.2/R4.3). */
+export interface RoomScrubResult {
+  /** The raw secret was found somewhere in the room directory. */
+  readonly leaked: boolean;
+  /**
+   * The secret could NOT be fully removed (cleanup incomplete). A failed
+   * cleanup is never reported as success.
+   */
+  readonly residual: boolean;
+}
+
+/**
+ * R4.2/R4.3 · Remove every room FILE whose raw content contains `secret`, so a
+ * leaked control label is not stored any further. Detection scans the whole room
+ * directory (not only published message files); removal targets the files that
+ * contain it. The result distinguishes "not present" from "removed" from
+ * "present but NOT removable". The secret itself is never returned or logged.
+ */
+export function scrubRoomSecret(roomDir: string, secret: string): RoomScrubResult {
+  if (secret === '' || !existsSync(roomDir)) {
+    return { leaked: false, residual: false };
+  }
+  let names: string[];
+  try {
+    names = readdirSync(roomDir);
+  } catch {
+    return { leaked: false, residual: false };
+  }
+  const hit: string[] = [];
+  for (const name of names) {
+    const file = path.join(roomDir, name);
+    try {
+      if (readFileSync(file, 'utf8').includes(secret)) {
+        hit.push(file);
+      }
+    } catch {
+      // A directory or unreadable entry: not a stored message we can scan.
+    }
+  }
+  if (hit.length === 0) {
+    return { leaked: false, residual: false };
+  }
+  for (const file of hit) {
+    try {
+      rmSync(file, { force: true });
+    } catch {
+      // Best effort; the re-scan below records any residue.
+    }
+  }
+  const residual = hit.some((file) => {
+    try {
+      return existsSync(file) && readFileSync(file, 'utf8').includes(secret);
+    } catch {
+      return true;
+    }
+  });
+  return { leaked: true, residual };
+}
+
 export interface SlotClaim {
   /** True when this call created the slot. */
   readonly ok: boolean;

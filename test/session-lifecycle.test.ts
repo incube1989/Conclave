@@ -468,6 +468,65 @@ test('R6.2: a label1 leak in the answer aborts before A2 for every label boundar
   }
 });
 
+test('R4.3: a leak combined with a missing stream id is still scrubbed and recorded', { timeout: 60000 }, () => {
+  const base = tmpDir('conclave-session-r43a-');
+  const standRoot = path.join(base, 'stand');
+  const streams = path.join(base, 'streams');
+  mkdirSync(standRoot, { recursive: true });
+  const wrapper = makeWrapper(base);
+  const env = { CONCLAVE_STUB_STREAM_DIR: streams, CONCLAVE_STUB_Q_LEAK_LABEL1: 'prefix', CONCLAVE_STUB_NO_STREAM_ID: '1' };
+  const runDir = path.join(standRoot, 'r43a');
+  try {
+    assert.equal(runStand(standRoot, ['--prepare', '--run-id', 'r43a', '--pause-ms', '20', '--timeout-ms', '30000'], env).status, 0);
+    const live = runStand(standRoot, ['--live', '--run-id', 'r43a', '--src', wrapper], env);
+    // The stop reason is a missing stream id, but the leaked label is a violation.
+    assert.equal(live.status, 1, live.stdout + live.stderr);
+    const labels = rawMemoryLabels(streams);
+    assert.ok(labels.length >= 1, 'expected at least one raw memory label');
+    for (const text of roomTexts(path.join(runDir, 'room'))) {
+      for (const label of labels) {
+        assert.ok(!text.includes(label), 'the leaked label must be scrubbed from the room');
+      }
+    }
+    const outText = readAllText(path.join(runDir, 'out'));
+    for (const label of labels) {
+      assert.ok(!outText.includes(label), `raw label leaked into out/: ${label}`);
+    }
+    const evidence = JSON.parse(readFileSync(path.join(runDir, 'out', 'evidence.json'), 'utf8')) as { labelViolation?: string };
+    assert.match(String(evidence.labelViolation), /memory label/);
+    assert.equal(runStand(standRoot, ['--verify', '--run-id', 'r43a'], env).status, 1);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('R4.3: a leak combined with a child failure is still scrubbed and recorded', { timeout: 60000 }, () => {
+  const base = tmpDir('conclave-session-r43b-');
+  const standRoot = path.join(base, 'stand');
+  const streams = path.join(base, 'streams');
+  mkdirSync(standRoot, { recursive: true });
+  const wrapper = makeWrapper(base);
+  const env = { CONCLAVE_STUB_STREAM_DIR: streams, CONCLAVE_STUB_Q_LEAK_LABEL1: 'prefix', CONCLAVE_STUB_FAIL_AFTER_QUESTION: '1' };
+  const runDir = path.join(standRoot, 'r43b');
+  try {
+    assert.equal(runStand(standRoot, ['--prepare', '--run-id', 'r43b', '--pause-ms', '20', '--timeout-ms', '30000'], env).status, 0);
+    const live = runStand(standRoot, ['--live', '--run-id', 'r43b', '--src', wrapper], env);
+    // A1 publishes a leaking question then fails; cleanup must still run.
+    assert.equal(live.status, 1, live.stdout + live.stderr);
+    const labels = rawMemoryLabels(streams);
+    for (const text of roomTexts(path.join(runDir, 'room'))) {
+      for (const label of labels) {
+        assert.ok(!text.includes(label), 'the leaked label must be scrubbed from the room');
+      }
+    }
+    const evidence = JSON.parse(readFileSync(path.join(runDir, 'out', 'evidence.json'), 'utf8')) as { labelViolation?: string };
+    assert.match(String(evidence.labelViolation), /memory label/);
+    assert.equal(runStand(standRoot, ['--verify', '--run-id', 'r43b'], env).status, 1);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
 test('T5: no linked answer => INCONCLUSIVE and no activation', { timeout: 60000 }, () => {
   const base = tmpDir('conclave-session-nosignal-');
   const standRoot = path.join(base, 'stand');
