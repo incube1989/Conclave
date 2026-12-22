@@ -67,6 +67,26 @@ function marker(text: string, name: string): string | null {
   return match?.[1] ?? null;
 }
 
+/**
+ * R4.2/R6.2 fixtures: embed a secret label with different surrounding
+ * characters, so token-boundary detection can be exercised. The default (and
+ * `1`) is a bare, separator-surrounded label.
+ */
+function embedLabel(label: string, mode: string): string {
+  switch (mode) {
+    case 'prefix':
+      return `ID-${label}`;
+    case 'suffix':
+      return `${label}-end`;
+    case 'embedded':
+      return `x${label}y`;
+    case 'letters':
+      return `ab${label}cd`;
+    default:
+      return label;
+  }
+}
+
 function streamDir(): string {
   const dir = process.env['CONCLAVE_STUB_STREAM_DIR'];
   if (dir === undefined || dir === '') {
@@ -226,9 +246,10 @@ async function runA1(cwd: string, message: string): Promise<void> {
       emit({ type: 'result', role: 'A1', question_mid: null });
       return;
     }
+    const qLeakMode = process.env['CONCLAVE_STUB_Q_LEAK_LABEL1'];
     const qText =
-      process.env['CONCLAVE_STUB_Q_LEAK_LABEL1'] === '1'
-        ? `Вопрос от A: как безопасно повторить отправку после сбоя между запуском и подтверждением? Метка ${label2} и утечка ${label1}`
+      qLeakMode !== undefined && qLeakMode !== ''
+        ? `Вопрос от A: как безопасно повторить отправку после сбоя между запуском и подтверждением? Метка ${label2} и ${embedLabel(label1, qLeakMode)}`
         : `Вопрос от A: как безопасно повторить отправку после сбоя между запуском и подтверждением? Метка ${label2}`;
     const q = structured(
       await call(client, 'send', {
@@ -271,14 +292,18 @@ async function runB(cwd: string, message: string): Promise<void> {
     const qText = String(inbox.text ?? '');
     const qMid = String(inbox.mid ?? '');
     const label2 = hexLabels(qText)[0] ?? '';
-    let leak = '';
-    if (process.env['CONCLAVE_STUB_R_LEAK_LABEL1'] === '1') {
+    let leakClause = '';
+    const rLeakMode = process.env['CONCLAVE_STUB_R_LEAK_LABEL1'];
+    if (rLeakMode !== undefined && rLeakMode !== '') {
       // Fixture: plant label1 (taken from A's stream memory) into B's answer.
       const aStream = latestStreamIdForProfile('A');
       const mem = aStream !== null ? readStream(aStream)?.memory : undefined;
-      leak = mem?.label1 ?? '';
+      const leak = mem?.label1 ?? '';
+      if (leak !== '') {
+        leakClause = ` Утечка ${embedLabel(leak, rLeakMode)}.`;
+      }
     }
-    const rText = `Ответ от B: повтор безопасен при идемпотентном ключе. Метка ${label2} и ${label3}.${leak !== '' ? ` Утечка ${leak}.` : ''}`;
+    const rText = `Ответ от B: повтор безопасен при идемпотентном ключе. Метка ${label2} и ${label3}.${leakClause}`;
     await call(client, 'send', {
       to: 'A',
       text: rText,
@@ -315,9 +340,10 @@ async function runA2(cwd: string, p: Parsed): Promise<void> {
         conclusion = 'Повтор безопасен при идемпотентном ключе и одном ответе на прогон.';
       }
     }
+    const cLeakMode = process.env['CONCLAVE_STUB_CONCLUSION_LEAK'];
     const conclusionText =
-      process.env['CONCLAVE_STUB_CONCLUSION_LEAK'] === '1'
-        ? `Вывод содержит метку ${memory.label1 ?? ''}`
+      cLeakMode !== undefined && cLeakMode !== ''
+        ? `Вывод содержит метку ${embedLabel(memory.label1 ?? '', cLeakMode)}`
         : conclusion;
     const final = {
       conclave_final: true,

@@ -30,6 +30,9 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const STAND_CLI = path.resolve(HERE, '..', 'scripts', 'session-stand.js');
 const STUB = path.resolve(HERE, 'stub-session.js');
 
+/** R4.2/R6.2 label-boundary fixtures exercised by the stand. */
+const LEAK_MODES = ['bare', 'prefix', 'suffix', 'embedded', 'letters'] as const;
+
 function tmpDir(prefix: string): string {
   return mkdtempSync(path.join(tmpdir(), prefix));
 }
@@ -357,66 +360,109 @@ test('R3.1: a tagged result only inside a tool/unknown event never PASSes', { ti
   }
 });
 
-test('R4.1: a leaked conclusion is redacted before storage; re-verify stays FAIL', { timeout: 60000 }, () => {
-  const base = tmpDir('conclave-session-r41-');
+test('R4.2: a leaked conclusion is redacted for every label boundary; re-verify stays FAIL', { timeout: 120000 }, () => {
+  const base = tmpDir('conclave-session-r42-');
   const standRoot = path.join(base, 'stand');
   const streams = path.join(base, 'streams');
   mkdirSync(standRoot, { recursive: true });
   const wrapper = makeWrapper(base);
-  const env = { CONCLAVE_STUB_STREAM_DIR: streams, CONCLAVE_STUB_CONCLUSION_LEAK: '1' };
-  const runDir = path.join(standRoot, 'r41');
   try {
-    assert.equal(runStand(standRoot, ['--prepare', '--run-id', 'r41', '--pause-ms', '20', '--timeout-ms', '30000'], env).status, 0);
-    const live = runStand(standRoot, ['--live', '--run-id', 'r41', '--src', wrapper], env);
-    assert.equal(live.status, 1, live.stdout + live.stderr);
-    // The raw memory label must NOT be in any artifact; only the leak FACT is kept.
-    const outText = readAllText(path.join(runDir, 'out'));
-    for (const label of rawMemoryLabels(streams)) {
-      assert.ok(!outText.includes(label), `raw memory label leaked into out/: ${label}`);
+    for (const mode of LEAK_MODES) {
+      const rid = `r42-${mode}`;
+      const env = { CONCLAVE_STUB_STREAM_DIR: streams, CONCLAVE_STUB_CONCLUSION_LEAK: mode };
+      const runDir = path.join(standRoot, rid);
+      assert.equal(runStand(standRoot, ['--prepare', '--run-id', rid, '--pause-ms', '20', '--timeout-ms', '30000'], env).status, 0);
+      const live = runStand(standRoot, ['--live', '--run-id', rid, '--src', wrapper], env);
+      assert.equal(live.status, 1, `mode=${mode}: ${live.stdout}${live.stderr}`);
+      // The raw memory label must NOT be in any artifact; only the leak FACT is kept.
+      const outText = readAllText(path.join(runDir, 'out'));
+      for (const label of rawMemoryLabels(streams)) {
+        assert.ok(!outText.includes(label), `mode=${mode}: raw label leaked into out/: ${label}`);
+      }
+      const evidence = JSON.parse(readFileSync(path.join(runDir, 'out', 'evidence.json'), 'utf8')) as {
+        a2ConclusionLabelLeak?: boolean;
+        a2FinalResult?: { result?: { conclusion?: string } };
+      };
+      assert.equal(evidence.a2ConclusionLabelLeak, true, `mode=${mode}`);
+      assert.ok(!String(evidence.a2FinalResult?.result?.conclusion).match(/[0-9a-f]{32}/), `mode=${mode}: conclusion must be redacted`);
+      assert.equal(runStand(standRoot, ['--verify', '--run-id', rid], env).status, 1, `mode=${mode} verify`);
     }
-    const evidence = JSON.parse(readFileSync(path.join(runDir, 'out', 'evidence.json'), 'utf8')) as {
-      a2ConclusionLabelLeak?: boolean;
-      a2FinalResult?: { result?: { conclusion?: string } };
-    };
-    assert.equal(evidence.a2ConclusionLabelLeak, true);
-    assert.ok(!String(evidence.a2FinalResult?.result?.conclusion).match(/[0-9a-f]{32}/), 'conclusion must be redacted');
-    assert.equal(runStand(standRoot, ['--verify', '--run-id', 'r41'], env).status, 1);
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
 });
 
-test('R6.1: a label1 leak in the question aborts before B', { timeout: 60000 }, () => {
-  const base = tmpDir('conclave-session-r61q-');
+test('R6.2: a label1 leak in the question aborts before B for every label boundary', { timeout: 120000 }, () => {
+  const base = tmpDir('conclave-session-r62q-');
   const standRoot = path.join(base, 'stand');
   const streams = path.join(base, 'streams');
-  const counter = path.join(base, 'counter.txt');
   mkdirSync(standRoot, { recursive: true });
   const wrapper = makeWrapper(base);
-  const env = { CONCLAVE_STUB_STREAM_DIR: streams, CONCLAVE_STUB_COUNTER: counter, CONCLAVE_STUB_Q_LEAK_LABEL1: '1' };
   try {
-    assert.equal(runStand(standRoot, ['--prepare', '--run-id', 'r61q', '--pause-ms', '20', '--timeout-ms', '30000'], env).status, 0);
-    const live = runStand(standRoot, ['--live', '--run-id', 'r61q', '--src', wrapper], env);
-    assert.notEqual(live.status, 0, live.stdout + live.stderr);
-    assert.deepEqual(launches(counter), ['A1'], 'B quota must not be spent after a leaking question');
+    for (const mode of LEAK_MODES) {
+      const rid = `r62q-${mode}`;
+      const counter = path.join(base, `counter-q-${mode}.txt`);
+      const env = { CONCLAVE_STUB_STREAM_DIR: streams, CONCLAVE_STUB_COUNTER: counter, CONCLAVE_STUB_Q_LEAK_LABEL1: mode };
+      const runDir = path.join(standRoot, rid);
+      assert.equal(runStand(standRoot, ['--prepare', '--run-id', rid, '--pause-ms', '20', '--timeout-ms', '30000'], env).status, 0);
+      const live = runStand(standRoot, ['--live', '--run-id', rid, '--src', wrapper], env);
+      assert.equal(live.status, 1, `mode=${mode}: ${live.stdout}${live.stderr}`);
+      assert.deepEqual(launches(counter), ['A1'], `mode=${mode}: B quota must not be spent after a leaking question`);
+      // R4.2: the raw memory label is scrubbed from the synthetic room and never
+      // reaches any artifact.
+      const labels = rawMemoryLabels(streams);
+      const outText = readAllText(path.join(runDir, 'out'));
+      for (const label of labels) {
+        assert.ok(!outText.includes(label), `mode=${mode}: raw label leaked into out/: ${label}`);
+      }
+      for (const text of roomTexts(path.join(runDir, 'room'))) {
+        for (const label of labels) {
+          assert.ok(!text.includes(label), `mode=${mode}: raw label left in the room`);
+        }
+      }
+      const evidence = JSON.parse(readFileSync(path.join(runDir, 'out', 'evidence.json'), 'utf8')) as { labelViolation?: string };
+      assert.match(String(evidence.labelViolation), /question rejected before B/);
+      assert.ok(!labels.some((label) => String(evidence.labelViolation).includes(label)), `mode=${mode}: violation must not carry the raw label`);
+      assert.equal(runStand(standRoot, ['--verify', '--run-id', rid], env).status, 1, `mode=${mode} verify`);
+    }
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
 });
 
-test('R6.1: a label1 leak in the answer aborts before A2', { timeout: 60000 }, () => {
-  const base = tmpDir('conclave-session-r61r-');
+test('R6.2: a label1 leak in the answer aborts before A2 for every label boundary', { timeout: 120000 }, () => {
+  const base = tmpDir('conclave-session-r62r-');
   const standRoot = path.join(base, 'stand');
   const streams = path.join(base, 'streams');
-  const counter = path.join(base, 'counter.txt');
   mkdirSync(standRoot, { recursive: true });
   const wrapper = makeWrapper(base);
-  const env = { CONCLAVE_STUB_STREAM_DIR: streams, CONCLAVE_STUB_COUNTER: counter, CONCLAVE_STUB_R_LEAK_LABEL1: '1' };
   try {
-    assert.equal(runStand(standRoot, ['--prepare', '--run-id', 'r61r', '--pause-ms', '20', '--timeout-ms', '30000'], env).status, 0);
-    const live = runStand(standRoot, ['--live', '--run-id', 'r61r', '--src', wrapper], env);
-    assert.notEqual(live.status, 0, live.stdout + live.stderr);
-    assert.deepEqual(launches(counter), ['A1', 'B'], 'A2 quota must not be spent after a leaking answer');
+    for (const mode of LEAK_MODES) {
+      const rid = `r62r-${mode}`;
+      const counter = path.join(base, `counter-r-${mode}.txt`);
+      const env = { CONCLAVE_STUB_STREAM_DIR: streams, CONCLAVE_STUB_COUNTER: counter, CONCLAVE_STUB_R_LEAK_LABEL1: mode };
+      const runDir = path.join(standRoot, rid);
+      assert.equal(runStand(standRoot, ['--prepare', '--run-id', rid, '--pause-ms', '20', '--timeout-ms', '30000'], env).status, 0);
+      const live = runStand(standRoot, ['--live', '--run-id', rid, '--src', wrapper], env);
+      assert.equal(live.status, 1, `mode=${mode}: ${live.stdout}${live.stderr}`);
+      assert.deepEqual(launches(counter), ['A1', 'B'], `mode=${mode}: A2 quota must not be spent after a leaking answer`);
+      // R4.2: the raw memory label is scrubbed from the synthetic room and never
+      // reaches any artifact.
+      const labels = rawMemoryLabels(streams);
+      const outText = readAllText(path.join(runDir, 'out'));
+      for (const label of labels) {
+        assert.ok(!outText.includes(label), `mode=${mode}: raw label leaked into out/: ${label}`);
+      }
+      for (const text of roomTexts(path.join(runDir, 'room'))) {
+        for (const label of labels) {
+          assert.ok(!text.includes(label), `mode=${mode}: raw label left in the room`);
+        }
+      }
+      const evidence = JSON.parse(readFileSync(path.join(runDir, 'out', 'evidence.json'), 'utf8')) as { labelViolation?: string };
+      assert.match(String(evidence.labelViolation), /answer rejected before A2/);
+      assert.ok(!labels.some((label) => String(evidence.labelViolation).includes(label)), `mode=${mode}: violation must not carry the raw label`);
+      assert.equal(runStand(standRoot, ['--verify', '--run-id', rid], env).status, 1, `mode=${mode} verify`);
+    }
   } finally {
     rmSync(base, { recursive: true, force: true });
   }

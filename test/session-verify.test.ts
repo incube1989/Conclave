@@ -25,6 +25,8 @@ import {
   classifyA2Result,
   extractStreamId,
   parseA2FinalResult,
+  textContainsRawLabel,
+  textLeaksAnyRawLabel,
   verifySessionResume,
   type A2FinalClass,
   type ResumeEvidence,
@@ -186,6 +188,20 @@ test('classifyA2Result (R3/R3.1): only a CONFIRMED tagged answer is accepted', (
   assert.equal(classifyA2Result(JSON.stringify({ type: 'reasoning', text: good })).kind, 'unknown');
   // R3.1: an unrecognised event carrying a nested tagged result is unconfirmed.
   assert.equal(classifyA2Result(JSON.stringify({ type: 'mystery_event', payload: JSON.parse(good) as unknown })).kind, 'unknown');
+  // R3.2: POSITIVE allow-list. A tagged result in a text field of an UNKNOWN
+  // envelope type is NOT confirmed (architect repro #1).
+  assert.equal(classifyA2Result(JSON.stringify({ type: 'mystery_event', text: good })).kind, 'unknown');
+  // R3.2: an explicit non-assistant role is never the final answer (repro #2).
+  assert.equal(classifyA2Result(JSON.stringify({ type: 'message', role: 'tool', text: good })).kind, 'unknown');
+  assert.equal(classifyA2Result(JSON.stringify({ type: 'message', role: 'system', text: good })).kind, 'unknown');
+  assert.equal(classifyA2Result(JSON.stringify({ type: 'message', role: 'user', text: good })).kind, 'unknown');
+  // R3.2: the SAME tagged result under an allowed envelope/role IS confirmed.
+  assert.equal(classifyA2Result(JSON.stringify({ type: 'message', role: 'assistant', text: good })).kind, 'ok');
+  // R3.2: a direct tagged object with an explicit non-assistant role is excluded.
+  assert.equal(
+    classifyA2Result(JSON.stringify({ ...(JSON.parse(good) as Record<string, unknown>), role: 'tool' })).kind,
+    'unknown',
+  );
   // Error markers exclude PASS.
   assert.equal(classifyA2Result('MCP_UNAVAILABLE').kind, 'error');
   assert.equal(classifyA2Result(`${good}\nTIMEOUT`).kind, 'error');
@@ -194,6 +210,20 @@ test('classifyA2Result (R3/R3.1): only a CONFIRMED tagged answer is accepted', (
   assert.equal(classifyA2Result(two).kind, 'ambiguous');
   const parsed = parseA2FinalResult(good);
   assert.equal(parsed?.label1Sha256, L1_SHA);
+});
+
+test('textContainsRawLabel (R4.2/R6.2): raw label detected regardless of surroundings', () => {
+  const label = L1;
+  assert.equal(textContainsRawLabel(label, label), true, 'bare');
+  assert.equal(textContainsRawLabel(`ID-${label}`, label), true, 'prefix');
+  assert.equal(textContainsRawLabel(`${label}-end`, label), true, 'suffix');
+  assert.equal(textContainsRawLabel(`x${label}y`, label), true, 'embedded (no separators)');
+  assert.equal(textContainsRawLabel(`ab${label}cd`, label), true, 'letters both sides');
+  assert.equal(textContainsRawLabel(`prefix ${label} suffix`, label), true, 'separated');
+  assert.equal(textContainsRawLabel('no label here', label), false, 'absent');
+  assert.equal(textContainsRawLabel(label, ''), false, 'an empty label is never matched');
+  assert.equal(textLeaksAnyRawLabel(`pre-${label}-post`, [L2, label]), true);
+  assert.equal(textLeaksAnyRawLabel('clean text', [label, L2]), false);
 });
 
 test('extractStreamId: unique / ambiguous / none', () => {

@@ -23,16 +23,21 @@
  *       budget; no new process is spawned after cancel/expiry/stop.
  *   R3  safe JSON SHAPE diagnostics (field names and types only) are written to
  *       json-shape.json; the CLI envelope parser and the tagged model-result
- *       parser are separate; an untagged answer is never accepted.
+ *       parser are separate; R3.2 accepts a final answer ONLY from a POSITIVE
+ *       allow-list of confirmed forms (tool/reasoning events, unknown envelope
+ *       types and non-assistant roles are never a source).
  *   R4  evidence.json stores only SHA-256 of external stream ids and MCP session
- *       ids; raw ids and labels live only in memory; the persisted conclusion is
- *       checked for label leakage.
+ *       ids; raw ids and labels live only in memory; R4.2 detects a leaked
+ *       control label with a raw `includes` (no token boundaries), redacts it
+ *       BEFORE writing, and scrubs it from the synthetic room, keeping only an
+ *       anonymized violation fact.
  *   R5  MCP start AND end are recorded and paired; own MCP processes are checked
  *       for liveness after the run; the background server is queried read-only
  *       before and after; UNKNOWN is reported when observation is impossible.
- *   R6  fail-fast: before B confirm A1 exit + stream id + published question;
- *       before A2 confirm B exit + linked answer + stream independence; a spawn
- *       error of a missing executable is handled without spending quota.
+ *   R6  fail-fast: before B confirm A1 exit + stream id + published question
+ *       (R6.2: no label1, has label2); before A2 confirm B exit + linked answer +
+ *       stream independence (R6.2: no label1, has label2 + label3); a spawn error
+ *       of a missing executable is handled without spending quota.
  *
  * The provider launch is DISABLED by default and requires the explicit --live
  * flag (owner only); it spends quota on up to THREE client launches (A1, B, A2),
@@ -52,6 +57,7 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -67,12 +73,12 @@ import { ProcessSampler, readProcInfo, type ProcessLifecycle } from '../src/proc
 import { listMessages } from '../src/room.js';
 import {
   classifyA2Result,
-  conclusionLeaksLabel,
   extractStreamId,
   pairMcpProcesses,
   readMcpEnds,
   readMcpStarts,
-  textContainsLabel,
+  textContainsRawLabel,
+  textLeaksAnyRawLabel,
   verifySessionResume,
   REDACTED_CONCLUSION,
   type A2FinalClass,
@@ -563,15 +569,23 @@ interface StageExits {
   a2: number | null;
 }
 
+/** The three fresh in-memory control labels for one run. */
+interface StageLabels {
+  readonly label1: string;
+  readonly label2: string;
+  readonly label3: string;
+}
+
 function buildExpectations(
   meta: RunMeta,
   since: string,
-  labels: { readonly label1: string; readonly label2: string; readonly label3: string },
+  labels: StageLabels,
   streams: { readonly a1Id: string; readonly a2Id: string; readonly bId: string },
   exits: StageExits,
   a2Stdout: string,
   budgetExceeded: boolean,
   aborted: string | undefined,
+  labelViolation: string | undefined,
 ): ResumeExpectations {
   const run = listMessages(meta.room_dir).filter((m) => m.run_id === meta.run_id);
   const question = run.find(
@@ -585,13 +599,14 @@ function buildExpectations(
   );
   const a2Event = answer !== undefined ? inboxEvents.find((e) => e.mid === answer.mid) : undefined;
   const activationCount = countActivations(meta.activation_dir, meta.run_id);
-  const labelHashes = [sha256Hex(labels.label1), sha256Hex(labels.label2), sha256Hex(labels.label3)];
-  // R4.1: redact a control label from the conclusion BEFORE anything is written,
-  // and remember only the FACT of the violation (the raw label never persists).
+  const rawLabels = [labels.label1, labels.label2, labels.label3];
+  // R4.1/R4.2: redact a control label from the conclusion BEFORE anything is
+  // written, detecting it with a raw `includes` (no token boundaries), and
+  // remember only the FACT of the violation (the raw label never persists).
   const classified = classifyA2Result(a2Stdout);
   let a2FinalResult: A2FinalClass = classified;
   let conclusionLabelLeak = false;
-  if (classified.kind === 'ok' && conclusionLeaksLabel(classified.result.conclusion, labelHashes)) {
+  if (classified.kind === 'ok' && textLeaksAnyRawLabel(classified.result.conclusion, rawLabels)) {
     a2FinalResult = {
       kind: 'ok',
       result: { ...classified.result, conclusion: REDACTED_CONCLUSION },
@@ -616,6 +631,7 @@ function buildExpectations(
     activationCount,
     budgetExceeded,
     ...(conclusionLabelLeak ? { a2ConclusionLabelLeak: true } : {}),
+    ...(labelViolation !== undefined ? { labelViolation } : {}),
     ...(question !== undefined ? { questionMid: question.mid } : {}),
     ...(answer !== undefined ? { answerMid: answer.mid } : {}),
     ...(aborted !== undefined ? { aborted } : {}),
@@ -669,47 +685,82 @@ function questionPublished(meta: RunMeta): boolean {
 interface LabelCheck {
   readonly ok: boolean;
   readonly reason: string;
+  /**
+   * True only when a control-label INVARIANT is broken (a leaked memory label or
+   * a missing required label) — a proven violation => FAIL. A mere absence of a
+   * message (`no question`/`no linked answer`) is NOT a violation (INCONCLUSIVE).
+   */
+  readonly violation: boolean;
 }
 
-/** R6.1: before B, the question must not leak label1 and must carry label2. */
-function questionLabelCheck(meta: RunMeta, label1Sha256: string, label2Sha256: string): LabelCheck {
+/**
+ * R4.2: remove every room message that carries the raw memory label, so the
+ * secret is not stored any further. The anonymized violation is kept separately
+ * in evidence.json (a sanitized description, never the raw label).
+ */
+function scrubRoomLabels(meta: RunMeta, label: string): number {
+  if (label === '' || !existsSync(meta.room_dir)) {
+    return 0;
+  }
+  let removed = 0;
+  for (const name of readdirSync(meta.room_dir)) {
+    if (!name.endsWith('.json')) {
+      continue;
+    }
+    const file = path.join(meta.room_dir, name);
+    try {
+      if (readFileSync(file, 'utf8').includes(label)) {
+        rmSync(file, { force: true });
+        removed += 1;
+      }
+    } catch {
+      // Best effort: a message we cannot read/remove is left as-is.
+    }
+  }
+  return removed;
+}
+
+/**
+ * R6.1/R6.2: before B, the question must not leak label1 and must carry label2.
+ * The raw labels are matched with `includes` (no token boundaries); the reason
+ * is a SANITIZED description that never contains the raw label.
+ */
+function questionLabelCheck(meta: RunMeta, labels: StageLabels): LabelCheck {
   const run = listMessages(meta.room_dir).filter((m) => m.run_id === meta.run_id);
   const question = run.find(
     (m) => m.from === 'A' && m.to === 'B' && m.expects_reply === true && m.reply_to === null,
   );
   if (question === undefined) {
-    return { ok: false, reason: 'no question published' };
+    return { ok: false, reason: 'no question published', violation: false };
   }
-  if (textContainsLabel(question.text, label1Sha256)) {
-    return { ok: false, reason: 'question leaks label1 (memory label)' };
+  if (textContainsRawLabel(question.text, labels.label1)) {
+    return { ok: false, reason: 'the question contained the memory label (label1)', violation: true };
   }
-  if (!textContainsLabel(question.text, label2Sha256)) {
-    return { ok: false, reason: 'question does not contain label2' };
+  if (!textContainsRawLabel(question.text, labels.label2)) {
+    return { ok: false, reason: 'the question did not contain label2', violation: true };
   }
-  return { ok: true, reason: '' };
+  return { ok: true, reason: '', violation: false };
 }
 
-/** R6.1: before A2, the answer must not leak label1 and must carry label2 and label3. */
-function answerLabelCheck(
-  meta: RunMeta,
-  label1Sha256: string,
-  label2Sha256: string,
-  label3Sha256: string,
-): LabelCheck {
+/**
+ * R6.1/R6.2: before A2, the answer must not leak label1 and must carry label2
+ * and label3 (raw `includes`, no token boundaries).
+ */
+function answerLabelCheck(meta: RunMeta, labels: StageLabels): LabelCheck {
   const { answer } = findAnswer(meta.room_dir, meta.run_id);
   if (answer === null) {
-    return { ok: false, reason: 'no linked answer' };
+    return { ok: false, reason: 'no linked answer', violation: false };
   }
-  if (textContainsLabel(answer.text, label1Sha256)) {
-    return { ok: false, reason: 'answer leaks label1 (memory label)' };
+  if (textContainsRawLabel(answer.text, labels.label1)) {
+    return { ok: false, reason: 'the answer contained the memory label (label1)', violation: true };
   }
-  if (!textContainsLabel(answer.text, label2Sha256)) {
-    return { ok: false, reason: 'answer does not contain label2' };
+  if (!textContainsRawLabel(answer.text, labels.label2)) {
+    return { ok: false, reason: 'the answer did not contain label2', violation: true };
   }
-  if (!textContainsLabel(answer.text, label3Sha256)) {
-    return { ok: false, reason: 'answer does not contain label3' };
+  if (!textContainsRawLabel(answer.text, labels.label3)) {
+    return { ok: false, reason: 'the answer did not contain label3', violation: true };
   }
-  return { ok: true, reason: '' };
+  return { ok: true, reason: '', violation: false };
 }
 
 async function live(
@@ -732,9 +783,6 @@ async function live(
 
   // Fresh labels live ONLY in memory; only their SHA-256 is persisted.
   const labels = { label1: freshLabel(), label2: freshLabel(), label3: freshLabel() };
-  const label1Sha = sha256Hex(labels.label1);
-  const label2Sha = sha256Hex(labels.label2);
-  const label3Sha = sha256Hex(labels.label3);
 
   const clients: ProcessLifecycle[] = [];
   const timeline: TimelineEntry[] = [];
@@ -769,6 +817,7 @@ async function live(
     readonly a2Stdout: string;
     readonly budgetExceeded: boolean;
     readonly aborted: string | undefined;
+    readonly labelViolation?: string | undefined;
   }): number => {
     clearTimeout(budgetTimer);
     const expectations = buildExpectations(
@@ -780,6 +829,7 @@ async function live(
       opts.a2Stdout,
       opts.budgetExceeded,
       opts.aborted,
+      opts.labelViolation,
     );
     writeJson(evidencePath(meta), expectations);
     // R3: sanitized JSON shape diagnostics (names/types only, no values).
@@ -852,9 +902,15 @@ async function live(
   if (!questionPublished(meta)) {
     return finish({ streams: { ...emptyStreams, a1Id }, exits, a2Stdout: '', budgetExceeded: cancelled, aborted: 'A1 did not publish exactly one valid question' });
   }
-  // R6.1: reject a leaking/incomplete question BEFORE spending B quota.
-  const qLabel = questionLabelCheck(meta, label1Sha, label2Sha);
+  // R6.1/R4.2: reject a leaking/incomplete question BEFORE spending B quota.
+  // A raw `includes` (no token boundaries) catches an embedded memory label;
+  // scrub it from the synthetic room and keep only the FACT of the violation.
+  const qLabel = questionLabelCheck(meta, labels);
   if (!qLabel.ok) {
+    if (qLabel.violation) {
+      scrubRoomLabels(meta, labels.label1);
+      return finish({ streams: { ...emptyStreams, a1Id }, exits, a2Stdout: '', budgetExceeded: cancelled, aborted: undefined, labelViolation: `question rejected before B: ${qLabel.reason}` });
+    }
     return finish({ streams: { ...emptyStreams, a1Id }, exits, a2Stdout: '', budgetExceeded: cancelled, aborted: `A1 question rejected before B: ${qLabel.reason}` });
   }
 
@@ -891,9 +947,13 @@ async function live(
   if (bId === a1Id) {
     return finish({ streams: { a1Id, a2Id: '', bId }, exits, a2Stdout: '', budgetExceeded: cancelled, aborted: 'B external stream id equals A1 (not independent)' });
   }
-  // R6.1: reject a leaking/incomplete answer BEFORE spending A2 quota.
-  const rLabel = answerLabelCheck(meta, label1Sha, label2Sha, label3Sha);
+  // R6.1/R4.2: reject a leaking/incomplete answer BEFORE spending A2 quota.
+  const rLabel = answerLabelCheck(meta, labels);
   if (!rLabel.ok) {
+    if (rLabel.violation) {
+      scrubRoomLabels(meta, labels.label1);
+      return finish({ streams: { a1Id, a2Id: '', bId }, exits, a2Stdout: '', budgetExceeded: cancelled, aborted: undefined, labelViolation: `answer rejected before A2: ${rLabel.reason}` });
+    }
     return finish({ streams: { a1Id, a2Id: '', bId }, exits, a2Stdout: '', budgetExceeded: cancelled, aborted: `B answer rejected before A2: ${rLabel.reason}` });
   }
 

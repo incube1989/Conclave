@@ -92,6 +92,13 @@ export interface ResumeExpectations {
    */
   readonly a2ConclusionLabelLeak?: boolean;
   /**
+   * Set by the stand when a control-label invariant was broken before a launch
+   * (a leaked memory label, or a missing required label) — R4.2/R6.2. The value
+   * is a SANITIZED description that never contains the raw label. An established
+   * violation is FAIL and can never be reverted to PASS.
+   */
+  readonly labelViolation?: string;
+  /**
    * Set by the stand when the scenario did not run to completion (unknown
    * stream id, no signal, budget). Such a run is INCONCLUSIVE, never PASS.
    */
@@ -192,11 +199,26 @@ function parseTaggedResult(obj: Record<string, unknown>): A2FinalResult | null {
 }
 
 /**
- * A `type` token that marks a tool or reasoning event. Such events are NEVER a
- * source of the final answer (R3.1). This is a GENERIC marker (tool/reason/
- * think), deliberately NOT a guess at the concrete OpenCode schema.
+ * R3.2 · POSITIVE identification of the final-answer source.
+ *
+ * A tagged result is accepted ONLY from an explicitly allowed form:
+ *   1. the top-level object is itself tagged (`conclave_final:true` + fields) —
+ *      the format-independent CONTRACT form;
+ *   2. the whole line is a JSON string that parses to such a tagged object;
+ *   3. an envelope whose `type` is in the POSITIVE allow-list below carries the
+ *      tagged result as a JSON string inside a text-like field.
+ *
+ * `ANSWER_ENVELOPE_TYPES` holds the SYNTHETIC test-stub envelope (`message`). It
+ * is kept deliberately separate from the real OpenCode schema, which is NOT yet
+ * confirmed — we do NOT invent it. Until it is confirmed, any other envelope type
+ * is NOT a source; a tagged result buried there yields INCONCLUSIVE.
+ *
+ * An explicit non-assistant role (`tool`/`system`/`user`) is NEVER the
+ * assistant's final answer, whatever the envelope type.
  */
-const NON_ANSWER_TYPE_RE = /(tool|reason|think)/i;
+const ANSWER_ENVELOPE_TYPES: ReadonlySet<string> = new Set(['message']);
+/** Envelope roles that are never the assistant's final answer (R3.2). */
+const NON_ASSISTANT_ROLES: ReadonlySet<string> = new Set(['tool', 'system', 'user']);
 /** Text-like fields that may carry a JSON-encoded tagged result (R3.1). */
 const TEXT_FIELD_KEYS = ['text', 'output', 'content', 'result', 'message', 'data'] as const;
 
@@ -237,15 +259,12 @@ interface LineCandidates {
 }
 
 /**
- * Extract final-answer candidates from ONE parsed line. Only two forms are
- * confirmed:
- *   - the top-level object is itself tagged (`conclave_final:true` + fields); or
- *   - a top-level object whose `type` is NOT a tool/reasoning event carries the
- *     tagged result as a JSON STRING inside a text-like field.
- * A tagged result buried anywhere else (e.g. inside a `tool_result`/reasoning
- * event, or under an unrecognised event) is NOT confirmed.
+ * Extract final-answer candidates from ONE parsed line using a POSITIVE
+ * allow-list (R3.2): only the forms documented above are confirmed. Anything
+ * else is not a source; a tagged result found only there is `unconfirmed`.
  */
 function extractLineCandidates(parsed: unknown): LineCandidates {
+  // Form 2: the whole line is a JSON string carrying a tagged object.
   if (typeof parsed === 'string') {
     const inner = tryParseJson(parsed);
     const tagged = isRecord(inner) ? parseTaggedResult(inner) : null;
@@ -254,16 +273,22 @@ function extractLineCandidates(parsed: unknown): LineCandidates {
   if (!isRecord(parsed)) {
     return { candidates: [], unconfirmed: false };
   }
+  // An explicit non-assistant role is never the assistant's final answer (R3.2).
+  const role = parsed['role'];
+  if (typeof role === 'string' && NON_ASSISTANT_ROLES.has(role.toLowerCase())) {
+    return { candidates: [], unconfirmed: containsTagged(parsed) };
+  }
+  // Form 1: the object is itself tagged (contract form, no envelope).
+  const direct = parseTaggedResult(parsed);
+  if (direct !== null) {
+    return { candidates: [direct], unconfirmed: false };
+  }
+  // Form 3: only an ALLOWED envelope type may carry a tagged result in a field.
   const type = parsed['type'];
-  if (typeof type === 'string' && NON_ANSWER_TYPE_RE.test(type)) {
-    // Tool / reasoning event: never a source; note a tagged result hidden inside.
+  if (typeof type !== 'string' || !ANSWER_ENVELOPE_TYPES.has(type.toLowerCase())) {
     return { candidates: [], unconfirmed: containsTagged(parsed) };
   }
   const candidates: A2FinalResult[] = [];
-  const direct = parseTaggedResult(parsed);
-  if (direct !== null) {
-    candidates.push(direct);
-  }
   for (const key of TEXT_FIELD_KEYS) {
     const value = parsed[key];
     if (typeof value === 'string') {
@@ -279,8 +304,6 @@ function extractLineCandidates(parsed: unknown): LineCandidates {
   if (candidates.length > 0) {
     return { candidates, unconfirmed: false };
   }
-  // No confirmed candidate at the top level: a tagged result nested deeper under
-  // an event envelope cannot be confirmed => unconfirmed (INCONCLUSIVE).
   return { candidates: [], unconfirmed: containsTagged(parsed) };
 }
 
@@ -290,10 +313,11 @@ function extractLineCandidates(parsed: unknown): LineCandidates {
  *   (this excludes PASS even if a tagged result is also present);
  * - exactly one distinct CONFIRMED tagged result => `ok`;
  * - several distinct confirmed results => `ambiguous`;
- * - a tagged result only inside an unconfirmed tool/reasoning event => `unknown`;
+ * - a tagged result only inside an UNCONFIRMED source (a tool/reasoning event,
+ *   an unknown envelope type, or a non-assistant role) => `unknown`;
  * - none => `missing`.
- * The marker alone is never trusted: the result must appear in a confirmed form,
- * and tool/reasoning events are excluded as sources.
+ * The marker alone is never trusted: the result must appear in a CONFIRMED form
+ * (R3.2 positive allow-list).
  */
 export function classifyA2Result(stdout: string): A2FinalClass {
   const results: A2FinalResult[] = [];
@@ -341,7 +365,7 @@ export function classifyA2Result(stdout: string): A2FinalClass {
   if (unconfirmed) {
     return {
       kind: 'unknown',
-      reason: 'a tagged result appeared only inside an unconfirmed tool/reasoning event',
+      reason: 'a tagged result appeared only under a source that is not a confirmed final-answer event',
     };
   }
   return { kind: 'missing' };
@@ -865,6 +889,17 @@ export function verifySessionResume(evidence: ResumeEvidence): ResumeVerifyResul
       observed: minimalObserved(),
     };
   }
+  // R4.2/R6.2: a broken control-label invariant is an ESTABLISHED violation =>
+  // FAIL. It can never be reverted to PASS on re-verification.
+  if (exp.labelViolation !== undefined && exp.labelViolation !== '') {
+    return {
+      status: 'FAIL',
+      ok: false,
+      reasons: [`control-label violation: ${exp.labelViolation}`],
+      inconclusive: [],
+      observed: minimalObserved(),
+    };
+  }
   // An incomplete scenario is a blocker, not a violation: INCONCLUSIVE, not PASS.
   if (exp.aborted !== undefined && exp.aborted !== '') {
     return {
@@ -1138,4 +1173,19 @@ export function textContainsLabel(text: string, labelSha256: string): boolean {
 /** True when `conclusion` carries any of the given control labels (R4.1). */
 export function conclusionLeaksLabel(conclusion: string, labelHashes: readonly string[]): boolean {
   return labelHashes.some((hash) => textHasHash(conclusion, hash));
+}
+
+/**
+ * R4.2/R6.2 · True when the RAW control label appears ANYWHERE in `text`,
+ * regardless of surrounding characters (prefix, suffix, letters glued on both
+ * sides, no separators). Callers hold the raw labels in memory; stored artifacts
+ * keep only hashes. Never log or persist the matched label.
+ */
+export function textContainsRawLabel(text: string, label: string): boolean {
+  return label !== '' && text.includes(label);
+}
+
+/** True when `text` contains ANY of the given RAW control labels (R4.2/R6.2). */
+export function textLeaksAnyRawLabel(text: string, labels: readonly string[]): boolean {
+  return labels.some((label) => textContainsRawLabel(text, label));
 }
