@@ -47,7 +47,7 @@
 
 Первый срез: [`Tasks/Archive/ARCH-003.1_SOURCECRAFT_MCP_PROBE.md`](../Tasks/Archive/ARCH-003.1_SOURCECRAFT_MCP_PROBE.md) — статус `ACCEPTED` (S1–S5 `PASS` 14/14; S6 `PASS` на macOS arm64 / `src` 0.0.136 / OpenCode 2.0.27 / профиль B; Windows `NOT RUN`). Результат — [`Reports/ARCH-003.1-RESULT.md`](../Reports/ARCH-003.1-RESULT.md).
 
-Второй срез: [`Tasks/ARCH-003.2_TWO_AGENT_DIALOGUE.md`](../Tasks/ARCH-003.2_TWO_AGENT_DIALOGUE.md) — статус `ACCEPTED` (D1–D5 `PASS` 68/68; D6 `PASS` на macOS arm64; Windows `NOT RUN`). Результат — [`Reports/ARCH-003.2-RESULT.md`](../Reports/ARCH-003.2-RESULT.md).
+Второй срез: [`Tasks/Archive/ARCH-003.2_TWO_AGENT_DIALOGUE.md`](../Tasks/Archive/ARCH-003.2_TWO_AGENT_DIALOGUE.md) — статус `ACCEPTED` (D1–D5 `PASS` 68/68; D6 `PASS` на macOS arm64; Windows `NOT RUN`). Результат — [`Reports/ARCH-003.2-RESULT.md`](../Reports/ARCH-003.2-RESULT.md).
 
 ## 4. Приёмочные тесты
 
@@ -55,9 +55,9 @@
 
 ## 5. Следующий шаг
 
-1. [ARCH-003.2 · Диалог двух агентов](../Tasks/ARCH-003.2_TWO_AGENT_DIALOGUE.md) — `ACCEPTED`; ветка `spike/ARCH-003.2-agent-dialogue` слита в `main`. Локальные свидетельства D6 сохранены (`.conclave-local/003.2/run-2026-12-22T20-27-17-055Z-0c8550/`), очистка — отдельной командой владельца.
+1. Выполнить [ARCH-003.3 · Возобновление сессии по ответу](../Tasks/ARCH-003.3_SESSION_RESUME.md). Первым шагом проверить доступность внешнего ID потока и адресного продолжения. Статус READY, живой прогон NOT RUN.
 2. POC-01/02 и TC остаются `NOT RUN`: успешные S6 (ARCH-003.1) и D6 (ARCH-003.2) их не закрывают (нужны двусторонний MCP, wake/resume, нативные субагенты, воспроизводимость на Windows).
-3. Windows — `NOT RUN`; следующий шаг — по решению владельца (см. открытые решения D0–D3).
+3. Windows — `NOT RUN`. Открытые решения D0–D3 сохраняются.
 
 ## 6. Открытые решения
 

@@ -12,7 +12,9 @@
 
 **Integration Spike.** Продуктовая реализация не начата. Диагностические эксперименты (POC-01…09) и приёмочные тесты (TC-01…18) — `NOT RUN`. Текущий статус и следующий шаг — в [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md).
 
-Текущая задача — [ARCH-003.2 · Диалог двух агентов](Tasks/ARCH-003.2_TWO_AGENT_DIALOGUE.md): **`ACCEPTED`**, локальные проверки D1–D5 — `PASS`, живой прогон **D6 — `PASS`** (владелец, 2026-12-22).
+Текущая задача — [ARCH-003.3 · Возобновление сессии по ответу](Tasks/ARCH-003.3_SESSION_RESUME.md). Начать с проверки возможностей CLI без расхода квоты.
+
+Предыдущая задача — [ARCH-003.2 · Диалог двух агентов](Tasks/Archive/ARCH-003.2_TWO_AGENT_DIALOGUE.md): **`ACCEPTED`**, локальные проверки D1–D5 — `PASS`, живой прогон **D6 — `PASS`** (владелец, 2026-12-22).
 
 Первый принятый срез — [`Tasks/Archive/ARCH-003.1_SOURCECRAFT_MCP_PROBE.md`](Tasks/Archive/ARCH-003.1_SOURCECRAFT_MCP_PROBE.md): доказать, что отдельный запуск SourceCraft OpenCode через `src do` способен вызвать внешний MCP-инструмент `brief` (S6 — `PASS`).
 

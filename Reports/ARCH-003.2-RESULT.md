@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| Задача | [`Tasks/ARCH-003.2_TWO_AGENT_DIALOGUE.md`](../Tasks/ARCH-003.2_TWO_AGENT_DIALOGUE.md) |
+| Задача | [`Tasks/Archive/ARCH-003.2_TWO_AGENT_DIALOGUE.md`](../Tasks/Archive/ARCH-003.2_TWO_AGENT_DIALOGUE.md) |
 | Фаза | Integration Spike |
 | Дата (UTC) | 2026-12-22 |
 | Ветка | `spike/ARCH-003.2-agent-dialogue` |
