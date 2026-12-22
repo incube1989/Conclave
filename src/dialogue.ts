@@ -687,7 +687,20 @@ export function runDialogueServer(opts: DialogueRunOptions): void {
     ...(opts.input !== undefined ? { input: opts.input } : {}),
     ...(opts.output !== undefined ? { output: opts.output } : {}),
     ...(opts.onExit !== undefined ? { onExit: opts.onExit } : {}),
-    onClose: () => controller.abort(),
+    onClose: () => {
+      // ARCH-003.3 (R5): record the MCP process END so start and end can be
+      // told apart. Sanitized numbers only; the verifiers ignore this event.
+      ctx.logEvent({
+        ts: ctx.now().toISOString(),
+        event: 'end',
+        profile: ctx.profile,
+        session_id: ctx.sessionId,
+        run_id: ctx.runId,
+        pid: process.pid,
+        ppid: process.ppid,
+      });
+      controller.abort();
+    },
   });
 }
 

@@ -14,6 +14,7 @@
  * This is diagnostics for a spike, not a production supervisor.
  */
 import { execFileSync } from 'node:child_process';
+import { performance } from 'node:perf_hooks';
 
 /** Numeric facts about one OS process, when available. */
 export interface ProcInfo {
@@ -102,7 +103,8 @@ export class ProcessSampler {
   private readonly pid: number;
   private readonly now: () => Date;
   private readonly sample: (pid: number) => ProcInfo | null;
-  private readonly startedMs: number;
+  /** Monotonic start (ms) — measurements never depend on the wall clock. */
+  private readonly startedMono: number;
   private readonly startedAt: string;
   private ppid: number | null;
   private rssMin: number | null = null;
@@ -111,7 +113,7 @@ export class ProcessSampler {
   private samples = 0;
   private timer: NodeJS.Timeout | null = null;
   private endedAt: string | null = null;
-  private endedMs: number | null = null;
+  private endedMono: number | null = null;
   private exitCode: number | null = null;
   private signal: string | null = null;
 
@@ -121,9 +123,8 @@ export class ProcessSampler {
     this.pid = opts.pid;
     this.now = opts.now ?? ((): Date => new Date());
     this.sample = opts.sample ?? readProcInfo;
-    const now = this.now();
-    this.startedMs = now.getTime();
-    this.startedAt = now.toISOString();
+    this.startedMono = performance.now();
+    this.startedAt = this.now().toISOString();
     const first = this.sample(this.pid);
     this.ppid = opts.ppid ?? first?.ppid ?? null;
     this.record(first);
@@ -157,7 +158,7 @@ export class ProcessSampler {
       ppid: this.ppid,
       started_at: this.startedAt,
       ended_at: this.endedAt,
-      lifetime_ms: this.endedMs === null ? null : this.endedMs - this.startedMs,
+      lifetime_ms: this.endedMono === null ? null : Math.round(this.endedMono - this.startedMono),
       rss_min_bytes: this.rssMin,
       rss_max_bytes: this.rssMax,
       rss_last_bytes: this.rssLast,
@@ -174,9 +175,8 @@ export class ProcessSampler {
       this.timer = null;
     }
     this.record(this.sample(this.pid));
-    const now = this.now();
-    this.endedMs = now.getTime();
-    this.endedAt = now.toISOString();
+    this.endedMono = performance.now();
+    this.endedAt = this.now().toISOString();
     this.exitCode = exitCode;
     this.signal = signal;
     return this.snapshot();

@@ -2,8 +2,8 @@
  * ARCH-003.3 · session-resume unit tests (no child process, no LLM).
  *
  * Cover the external observer and single-activation, the resume verifier's
- * negative matrix (T3/T4/T5/T6), the A2 result classifier, the stream-id
- * reader and the process-lifecycle diagnostics.
+ * negative matrix (T3–T6, R1, R3, R4), the tagged A2 result classifier, the
+ * stream-id reader, the JSON shape diagnostics and the process diagnostics.
  */
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { appendEvent, sha256Hex } from '../src/journal.js';
+import { describeJsonLines } from '../src/json-shape.js';
 import { ProcessSampler, readProcInfo } from '../src/proc-info.js';
 import { createRoomMessage, publishMessage, type RoomMessage } from '../src/room.js';
 import {
@@ -37,6 +38,9 @@ const SINCE = '2026-12-22T10:00:00.000Z';
 const L1_SHA = sha256Hex(L1);
 const L2_SHA = sha256Hex(L2);
 const L3_SHA = sha256Hex(L3);
+
+const A1_STREAM = 'stream-a1';
+const B_STREAM = 'stream-b';
 
 function at(second: number): string {
   return `2026-12-22T10:00:${String(second).padStart(2, '0')}.000Z`;
@@ -103,24 +107,29 @@ function seedExchange(base: string, runId: string, opts: SeedOptions = {}): Seed
   return { room, journalA, journalB, activationDir, q, r };
 }
 
-function a2Stdout(seed: Seed, labels: { l1?: string; l2?: string; l3?: string } = {}): string {
+function taggedStdout(
+  seed: Seed,
+  labels: { l1?: string; l2?: string; l3?: string; conclusion?: string } = {},
+): string {
   return JSON.stringify({
+    conclave_final: true,
     question_mid: seed.q.mid,
     answer_mid: seed.r.mid,
     label1: labels.l1 ?? L1,
     label2: labels.l2 ?? L2,
     label3: labels.l3 ?? L3,
-    conclusion: 'Повтор безопасен при идемпотентном ключе.',
+    conclusion: labels.conclusion ?? 'Повтор безопасен при идемпотентном ключе.',
   });
 }
 
 function evidenceFor(seed: Seed, runId: string, overrides: Partial<ResumeExpectations> = {}): ResumeEvidence {
   const expectations: ResumeExpectations = {
     runId,
-    externalStreamIdA1: 'stream-1',
-    externalStreamIdA2: 'stream-1',
-    bSessionId: 'sess-b',
-    a2SessionId: 'sess-a2',
+    externalStreamIdA1Sha256: sha256Hex(A1_STREAM),
+    externalStreamIdA2Sha256: sha256Hex(A1_STREAM),
+    externalStreamIdBSha256: sha256Hex(B_STREAM),
+    bSessionIdSha256: sha256Hex('sess-b'),
+    a2SessionIdSha256: sha256Hex('sess-a2'),
     label1Sha256: L1_SHA,
     label2Sha256: L2_SHA,
     label3Sha256: L3_SHA,
@@ -128,7 +137,7 @@ function evidenceFor(seed: Seed, runId: string, overrides: Partial<ResumeExpecta
     a1ExitCode: 0,
     bExitCode: 0,
     a2ExitCode: 0,
-    a2FinalResult: classifyA2Result(a2Stdout(seed)),
+    a2FinalResult: classifyA2Result(taggedStdout(seed)),
     activationCount: 1,
     questionMid: seed.q.mid,
     answerMid: seed.r.mid,
@@ -158,19 +167,26 @@ function okResult(overrides: Partial<{ questionMid: string; answerMid: string; l
 }
 
 // ---------------------------------------------------------------------------
-// A2 result classifier and stream-id reader
+// Tagged A2 result classifier and stream-id reader (R3)
 // ---------------------------------------------------------------------------
-test('classifyA2Result: ok / error-after-json / ambiguity / missing', () => {
-  const good = JSON.stringify({ question_mid: 'm1', answer_mid: 'm2', label1: L1, label2: L2, label3: L3, conclusion: 'ok' });
+test('classifyA2Result (R3): only a tagged answer is accepted; nested JSON works', () => {
+  const good = JSON.stringify({ conclave_final: true, question_mid: 'm1', answer_mid: 'm2', label1: L1, label2: L2, label3: L3, conclusion: 'ok' });
   assert.equal(classifyA2Result(good).kind, 'ok');
+  // Untagged JSON (same fields, no marker) is never accepted.
+  const untagged = JSON.stringify({ question_mid: 'm1', answer_mid: 'm2', label1: L1, label2: L2, label3: L3, conclusion: 'x' });
+  assert.equal(classifyA2Result(untagged).kind, 'missing');
+  // Tool-output-like JSON without the marker is ignored.
+  assert.equal(classifyA2Result(JSON.stringify({ status: 'delivered', mid: 'm1', text: 'q' })).kind, 'missing');
+  // Nested final result inside an envelope object is found.
+  const nested = JSON.stringify({ type: 'envelope', result: JSON.parse(good) as unknown });
+  assert.equal(classifyA2Result(nested).kind, 'ok');
+  // Error markers exclude PASS.
   assert.equal(classifyA2Result('MCP_UNAVAILABLE').kind, 'error');
-  assert.equal(classifyA2Result('TIMEOUT').kind, 'error');
-  assert.equal(classifyA2Result(`${good}\nMCP_UNAVAILABLE`).kind, 'error');
-  assert.equal(classifyA2Result('nothing').kind, 'missing');
-  const two = `${good}\n${JSON.stringify({ question_mid: 'm9', answer_mid: 'm8', label1: L1, label2: L2, label3: L3, conclusion: 'x' })}`;
+  assert.equal(classifyA2Result(`${good}\nTIMEOUT`).kind, 'error');
+  // Two distinct tagged results are ambiguous.
+  const two = `${good}\n${JSON.stringify({ conclave_final: true, question_mid: 'm9', answer_mid: 'm8', label1: L1, label2: L2, label3: L3, conclusion: 'y' })}`;
   assert.equal(classifyA2Result(two).kind, 'ambiguous');
   const parsed = parseA2FinalResult(good);
-  assert.equal(parsed?.questionMid, 'm1');
   assert.equal(parsed?.label1Sha256, L1_SHA);
 });
 
@@ -181,7 +197,21 @@ test('extractStreamId: unique / ambiguous / none', () => {
   assert.equal(ambiguous.id, null);
   assert.equal(ambiguous.ambiguous, true);
   assert.equal(extractStreamId('no json here').id, null);
-  assert.equal(extractStreamId('no json here').ambiguous, false);
+});
+
+test('describeJsonLines (R3): records names and types only, never values', () => {
+  const stdout = '{"type":"stream","stream_id":"secret-id","nested":{"a":1,"b":"text"}}';
+  const shapes = describeJsonLines(stdout);
+  assert.equal(shapes.length, 1);
+  const shape = shapes[0];
+  assert.ok(shape !== undefined);
+  assert.equal(shape.parsed, true);
+  assert.equal(shape.type_token, 'stream');
+  assert.ok(shape.fields.some((f) => f.name === 'stream_id' && f.type === 'string'));
+  assert.ok(shape.nested.includes('nested:object'));
+  // The raw value must never appear anywhere in the recorded shape.
+  assert.ok(!JSON.stringify(shape).includes('secret-id'));
+  assert.ok(!JSON.stringify(shape).includes('text'));
 });
 
 // ---------------------------------------------------------------------------
@@ -193,22 +223,16 @@ test('findAnswer: no answer / foreign run / foreign addressee / premature R', ()
     const room = path.join(base, 'room');
     const rid = 'run-find';
     const q = createRoomMessage({ runId: rid, from: 'A', to: 'B', sessionId: 'sa', text: `q ${L2}`, expectsReply: true, replyTo: null, clientMsgId: 'aq', ts: at(1) });
-    // No answer yet.
     assert.equal(findAnswer(room, rid).answer, null);
-    // A "general" record (A -> B, expects_reply=false) is not an answer.
     publishMessage(room, createRoomMessage({ runId: rid, from: 'A', to: 'B', sessionId: 'sa', text: 'general', expectsReply: false, replyTo: null, clientMsgId: 'g', ts: at(2) }));
     assert.equal(findAnswer(room, rid).answer, null);
-    // Premature R: an answer without its question.
     publishMessage(room, createRoomMessage({ runId: rid, from: 'B', to: 'A', sessionId: 'sb', text: 'r', expectsReply: false, replyTo: 'm-absent', clientMsgId: 'br', ts: at(3) }));
     assert.equal(findAnswer(room, rid).answer, null);
-    // Now the real question; the stray answer still does not link.
     publishMessage(room, q);
     assert.equal(findAnswer(room, rid).answer, null);
-    // A foreign run_id is never considered.
     const other = createRoomMessage({ runId: 'other', from: 'B', to: 'A', sessionId: 'sb', text: 'x', expectsReply: false, replyTo: q.mid, clientMsgId: 'br2', ts: at(4) });
     publishMessage(room, other);
     assert.equal(findAnswer(room, rid).answer, null);
-    // A correct linked answer is found.
     const good = createRoomMessage({ runId: rid, from: 'B', to: 'A', sessionId: 'sb', text: `r ${L2} ${L3}`, expectsReply: false, replyTo: q.mid, clientMsgId: 'br3', ts: at(5) });
     publishMessage(room, good);
     assert.equal(findAnswer(room, rid).answer?.mid, good.mid);
@@ -221,13 +245,9 @@ test('reserveActivation: exclusive, one winner per (run, A, R.mid)', () => {
   const base = tmpDir('conclave-act-');
   try {
     const dir = path.join(base, 'act');
-    const first = reserveActivation(dir, 'run1', 'A', 'm-r', process.pid);
-    assert.equal(first.ok, true);
-    const second = reserveActivation(dir, 'run1', 'A', 'm-r', process.pid);
-    assert.equal(second.ok, false);
-    assert.equal(second.existing?.answer_mid, 'm-r');
+    assert.equal(reserveActivation(dir, 'run1', 'A', 'm-r', process.pid).ok, true);
+    assert.equal(reserveActivation(dir, 'run1', 'A', 'm-r', process.pid).ok, false);
     assert.equal(countActivations(dir, 'run1'), 1);
-    // A different answer mid is a different activation.
     assert.equal(reserveActivation(dir, 'run1', 'A', 'm-r2', process.pid).ok, true);
     assert.equal(countActivations(dir, 'run1'), 2);
   } finally {
@@ -244,11 +264,8 @@ test('waitForAnswer: already-written (race 1) and appears-later (race 2)', async
     const r = createRoomMessage({ runId: rid, from: 'B', to: 'A', sessionId: 'sb', text: `r ${L2} ${L3}`, expectsReply: false, replyTo: q.mid, clientMsgId: 'br', ts: at(4) });
     publishMessage(room, q);
     publishMessage(room, r);
-    // Race 1: answer already present.
     assert.equal((await waitForAnswer(room, rid, { timeoutMs: 0 }))?.mid, r.mid);
-    // Timeout: no answer.
     assert.equal(await waitForAnswer(path.join(base, 'empty'), rid, { timeoutMs: 100, pollMs: 20 }), null);
-    // Race 2: answer appears after subscription.
     const room2 = path.join(base, 'room2');
     publishMessage(room2, q);
     const pending = waitForAnswer(room2, rid, { timeoutMs: 3000, pollMs: 20 });
@@ -271,6 +288,32 @@ test('verify: a complete resume exchange is PASS', () => {
     assert.deepEqual(result.reasons, []);
     assert.deepEqual(result.inconclusive, []);
     assert.equal(result.observed.activation_count, 1);
+    assert.equal(result.observed.stream_a1_equals_a2, true);
+    assert.equal(result.observed.stream_b_independent, true);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('verify (R1): B stream must be independent; missing B id excludes PASS', () => {
+  const base = tmpDir('conclave-resume-r1-');
+  try {
+    const seed = seedExchange(base, 'run-r1');
+    // B's external stream id collides with A1 -> FAIL (the architect's repro).
+    const collide = verifySessionResume(
+      evidenceFor(seed, 'run-r1', { externalStreamIdBSha256: sha256Hex(A1_STREAM) }),
+    );
+    assert.equal(collide.status, 'FAIL');
+    assert.ok(collide.reasons.some((r) => r.includes('B external stream id equals A1')));
+    // Missing B id -> INCONCLUSIVE, never PASS.
+    const missingB = verifySessionResume(evidenceFor(seed, 'run-r1', { externalStreamIdBSha256: '' }));
+    assert.equal(missingB.status, 'INCONCLUSIVE');
+    assert.ok(missingB.inconclusive.some((r) => r.includes('external stream id is missing')));
+    // Conflating the external id with an MCP session id is INCONCLUSIVE.
+    const mixed = verifySessionResume(
+      evidenceFor(seed, 'run-r1', { externalStreamIdA1Sha256: sha256Hex('sess-a2'), externalStreamIdA2Sha256: sha256Hex('sess-a2') }),
+    );
+    assert.equal(mixed.status, 'INCONCLUSIVE');
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
@@ -280,18 +323,17 @@ test('verify (T3): new / fork / last stream id mismatch forbids PASS', () => {
   const base = tmpDir('conclave-resume-stream-');
   try {
     const seed = seedExchange(base, 'run-stream');
-    const mismatch = verifySessionResume(evidenceFor(seed, 'run-stream', { externalStreamIdA2: 'stream-fork' }));
+    const mismatch = verifySessionResume(evidenceFor(seed, 'run-stream', { externalStreamIdA2Sha256: sha256Hex('stream-fork') }));
     assert.equal(mismatch.status, 'FAIL');
-    assert.ok(mismatch.reasons.some((r) => r.includes('external stream id differs')));
-    // A missing observable id excludes PASS (INCONCLUSIVE, never PASS).
-    const missing = verifySessionResume(evidenceFor(seed, 'run-stream', { externalStreamIdA2: '' }));
+    assert.ok(mismatch.reasons.some((r) => r.includes('A2 external stream id differs')));
+    const missing = verifySessionResume(evidenceFor(seed, 'run-stream', { externalStreamIdA2Sha256: '' }));
     assert.notEqual(missing.status, 'PASS');
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
 });
 
-test('verify (T4): label1 leak in Q/R disqualifies; missing memory label fails', () => {
+test('verify (T4/R4): label1 leak in Q/R/conclusion disqualifies; missing memory label fails', () => {
   const base = tmpDir('conclave-resume-leak-');
   try {
     const leak = seedExchange(base, 'run-leak', { qText: `Вопрос ${L2} и утечка ${L1}` });
@@ -302,12 +344,26 @@ test('verify (T4): label1 leak in Q/R disqualifies; missing memory label fails',
     const base2 = tmpDir('conclave-resume-mem-');
     try {
       const seed = seedExchange(base2, 'run-mem');
-      // A2 result whose memory label is wrong (a fresh session would not know it).
       const result = verifySessionResume(
         evidenceFor(seed, 'run-mem', { a2FinalResult: okResult({ questionMid: seed.q.mid, answerMid: seed.r.mid, l1: 'deadbeefdeadbeefdeadbeefdeadbeef' }) }),
       );
       assert.equal(result.status, 'FAIL');
       assert.ok(result.reasons.some((r) => r.includes('label1 (memory) mismatch')));
+
+      // R4: a control label inside the persisted conclusion disqualifies.
+      const base3 = tmpDir('conclave-resume-concl-');
+      try {
+        const s3 = seedExchange(base3, 'run-concl');
+        const conclLeak = verifySessionResume(
+          evidenceFor(s3, 'run-concl', {
+            a2FinalResult: okResult({ questionMid: s3.q.mid, answerMid: s3.r.mid, conclusion: `результат ${L1}` }),
+          }),
+        );
+        assert.equal(conclLeak.status, 'FAIL');
+        assert.ok(conclLeak.reasons.some((r) => r.includes('conclusion leaks label1')));
+      } finally {
+        rmSync(base3, { recursive: true, force: true });
+      }
     } finally {
       rmSync(base2, { recursive: true, force: true });
     }
@@ -320,7 +376,6 @@ test('verify (T4): tampered delivery hash in each direction is FAIL', () => {
   const base = tmpDir('conclave-resume-hash-');
   try {
     const seed = seedExchange(base, 'run-hash');
-    // Direction B: tamper B inbox(Q) hash.
     const journalB = path.join(base, 'jb-2');
     appendEvent(journalB, { ts: at(2), event: 'inbox', profile: 'B', session_id: 'sess-b', run_id: 'run-hash', mid: seed.q.mid, text_sha256: '0'.repeat(64), result: 'delivered' });
     appendEvent(journalB, { ts: at(3), event: 'send', profile: 'B', session_id: 'sess-b', run_id: 'run-hash', mid: seed.r.mid, text_sha256: seed.r.text_sha256, result: 'published' });
@@ -328,7 +383,6 @@ test('verify (T4): tampered delivery hash in each direction is FAIL', () => {
     assert.equal(badB.status, 'FAIL');
     assert.ok(badB.reasons.some((r) => r.includes('journal B inbox (question): text hash mismatch')));
 
-    // Direction A: tamper A inbox(R) hash.
     const journalA = path.join(base, 'ja-2');
     appendEvent(journalA, { ts: at(1), event: 'send', profile: 'A', session_id: 'sess-a1', run_id: 'run-hash', mid: seed.q.mid, text_sha256: seed.q.text_sha256, result: 'published' });
     appendEvent(journalA, { ts: at(4), event: 'inbox', profile: 'A', session_id: 'sess-a2', run_id: 'run-hash', mid: seed.r.mid, text_sha256: '0'.repeat(64), result: 'delivered' });
@@ -355,18 +409,16 @@ test('verify (T4): wrong reply_to, explicit error after JSON, contradiction, mis
   try {
     const seed = seedExchange(base2, 'run-err');
     const errorAfterJson = verifySessionResume(
-      evidenceFor(seed, 'run-err', { a2FinalResult: classifyA2Result(`${a2Stdout(seed)}\nMCP_UNAVAILABLE`) }),
+      evidenceFor(seed, 'run-err', { a2FinalResult: classifyA2Result(`${taggedStdout(seed)}\nMCP_UNAVAILABLE`) }),
     );
     assert.equal(errorAfterJson.status, 'FAIL');
     assert.ok(errorAfterJson.reasons.some((r) => r.includes('explicit final error')));
 
-    // Contradictory final result (mids do not match the room) is FAIL.
     const contradiction = verifySessionResume(
       evidenceFor(seed, 'run-err', { a2FinalResult: okResult({ questionMid: 'm-wrong', answerMid: seed.r.mid }) }),
     );
     assert.equal(contradiction.status, 'FAIL');
 
-    // Missing A2 inbox event (A only sent the question) is FAIL.
     const journalA = path.join(base2, 'ja-no-inbox');
     appendEvent(journalA, { ts: at(1), event: 'send', profile: 'A', session_id: 'sess-a1', run_id: 'run-err', mid: seed.q.mid, text_sha256: seed.q.text_sha256, result: 'published' });
     const noInbox = verifySessionResume({ ...evidenceFor(seed, 'run-err'), journalA });
@@ -378,7 +430,6 @@ test('verify (T4): wrong reply_to, explicit error after JSON, contradiction, mis
 });
 
 test('verify (T5/T6): activation count and binding, exits, budget, aborted', () => {
-  // Wrong binding: the only activation is bound to participant B.
   const baseBind = tmpDir('conclave-resume-bind-');
   try {
     const seedB = seedExchange(baseBind, 'run-bind', { activationProfile: 'B' });
@@ -389,7 +440,6 @@ test('verify (T5/T6): activation count and binding, exits, budget, aborted', () 
     rmSync(baseBind, { recursive: true, force: true });
   }
 
-  // Zero activations.
   const baseZero = tmpDir('conclave-resume-zero-');
   try {
     const seed0 = seedExchange(baseZero, 'run-zero', { activationProfile: null });
@@ -400,7 +450,6 @@ test('verify (T5/T6): activation count and binding, exits, budget, aborted', () 
     rmSync(baseZero, { recursive: true, force: true });
   }
 
-  // Two activations for one run.
   const baseTwo = tmpDir('conclave-resume-two-');
   try {
     const seed2 = seedExchange(baseTwo, 'run-two');
@@ -412,7 +461,6 @@ test('verify (T5/T6): activation count and binding, exits, budget, aborted', () 
     rmSync(baseTwo, { recursive: true, force: true });
   }
 
-  // Non-zero exit, budget exceeded, aborted.
   const baseExit = tmpDir('conclave-resume-exit-');
   try {
     const s3 = seedExchange(baseExit, 'run-exit');
@@ -448,7 +496,7 @@ test('verify: missing journal / since / final result are INCONCLUSIVE', () => {
 // ---------------------------------------------------------------------------
 // Process lifecycle diagnostics
 // ---------------------------------------------------------------------------
-test('proc-info: reads own pid and records a lifecycle', () => {
+test('proc-info: reads own pid and records a lifecycle (monotonic lifetime)', () => {
   const info = readProcInfo(process.pid);
   assert.ok(info !== null);
   assert.equal(info?.pid, process.pid);

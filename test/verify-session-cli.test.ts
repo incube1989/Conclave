@@ -94,10 +94,11 @@ function okFinal(seedData: Seed): unknown {
 function evidence(seedData: Seed, runId: string, overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     runId,
-    externalStreamIdA1: 'stream-1',
-    externalStreamIdA2: 'stream-1',
-    bSessionId: 'sess-b',
-    a2SessionId: 'sess-a2',
+    externalStreamIdA1Sha256: sha256Hex('stream-1'),
+    externalStreamIdA2Sha256: sha256Hex('stream-1'),
+    externalStreamIdBSha256: sha256Hex('stream-b'),
+    bSessionIdSha256: sha256Hex('sess-b'),
+    a2SessionIdSha256: sha256Hex('sess-a2'),
     label1Sha256: sha256Hex(L1),
     label2Sha256: sha256Hex(L2),
     label3Sha256: sha256Hex(L3),
@@ -148,7 +149,7 @@ test('verify-session CLI: exit 1 (FAIL) on a stream-id mismatch', () => {
   try {
     const seedData = seed(base, 'run-cli-bad');
     const report = path.join(base, 'evidence.json');
-    writeFileSync(report, JSON.stringify(evidence(seedData, 'run-cli-bad', { externalStreamIdA2: 'stream-new' })));
+    writeFileSync(report, JSON.stringify(evidence(seedData, 'run-cli-bad', { externalStreamIdA2Sha256: sha256Hex('stream-new') })));
     const { status, stdout } = runCli(seedData, report);
     assert.equal(status, 1);
     assert.equal((JSON.parse(stdout) as { status: string }).status, 'FAIL');

@@ -1,11 +1,12 @@
 /**
- * ARCH-003.3 · session-resume stand lifecycle tests (T1/T2/T5/T6).
+ * ARCH-003.3 · session-resume stand lifecycle tests (T1–T6, R1–R6).
  *
  * Uses an isolated STAND_ROOT and a scripted local executable (test/stub-session)
  * as the `src` binary — NO provider, NO LLM. The stub spawns REAL child MCP
  * servers, so the exchange (A1 -> pause -> B -> signal -> A2) is genuine at the
- * transport level. Verifies the lifecycle, the single activation, the negative
- * stream-id modes, the no-signal blocker, the budget kill and cleanup safety.
+ * transport level. Verifies the lifecycle, the single activation, stream
+ * independence (R1), the time budget (R2), JSON shape diagnostics (R3),
+ * anonymisation (R4), process diagnostics (R5), fail-fast and launch counts (R6).
  */
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -17,6 +18,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -60,7 +62,6 @@ function runStandAsync(env: NodeJS.ProcessEnv, args: readonly string[]): Promise
   });
 }
 
-/** Read the two synthetic room texts. */
 function roomTexts(roomDir: string): string[] {
   return readdirSync(roomDir)
     .filter((name) => name.endsWith('.json'))
@@ -68,33 +69,97 @@ function roomTexts(roomDir: string): string[] {
     .map((m) => m.text);
 }
 
+/** Launch counter entries (roles) recorded by the stub, or [] when absent. */
+function launches(counter: string): string[] {
+  if (!existsSync(counter)) {
+    return [];
+  }
+  return readFileSync(counter, 'utf8')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l !== '');
+}
+
+/** Concatenate every JSON/JSONL text artifact under a directory. */
+function readAllText(dir: string): string {
+  if (!existsSync(dir)) {
+    return '';
+  }
+  let acc = '';
+  for (const name of readdirSync(dir)) {
+    const file = path.join(dir, name);
+    if (statSync(file).isDirectory()) {
+      acc += readAllText(file);
+    } else {
+      acc += readFileSync(file, 'utf8');
+    }
+  }
+  return acc;
+}
+
 test('T1/T2: full A1 -> pause -> B -> signal -> A2 lifecycle with a scripted CLI', { timeout: 60000 }, () => {
   // T1: isolated dirs WITH SPACES; A and B run from separate cwd (a/ and b/).
   const base = tmpDir('conclave session ');
   const standRoot = path.join(base, 'stand');
   const streams = path.join(base, 'streams');
+  const counter = path.join(base, 'counter.txt');
   mkdirSync(standRoot, { recursive: true });
   const wrapper = makeWrapper(base);
-  const env = { CONCLAVE_STUB_STREAM_DIR: streams };
+  const env = { CONCLAVE_STUB_STREAM_DIR: streams, CONCLAVE_STUB_COUNTER: counter };
   const runDir = path.join(standRoot, 'lifecycle-1');
   try {
-    // --prepare creates a NEW stand (no provider).
     const prepared = runStand(standRoot, ['--prepare', '--run-id', 'lifecycle-1', '--pause-ms', '50', '--timeout-ms', '30000'], env);
     assert.equal(prepared.status, 0, prepared.stderr);
     assert.ok(existsSync(path.join(runDir, 'run.json')));
     assert.notEqual(runStand(standRoot, ['--prepare', '--run-id', 'lifecycle-1'], env).status, 0);
 
-    // --live loads the prepared stand and runs once.
     const live = runStand(standRoot, ['--live', '--run-id', 'lifecycle-1', '--src', wrapper], env);
     assert.equal(live.status, 0, live.stderr + live.stdout);
-    assert.ok(existsSync(path.join(runDir, 'out', 'evidence.json')));
-    assert.ok(existsSync(path.join(runDir, 'out', 'processes.json')));
-    // R3: no prompts, labels or raw output are persisted.
-    assert.ok(!existsSync(path.join(runDir, 'labels.json')));
-    assert.deepEqual(
-      readdirSync(path.join(runDir, 'out')).sort(),
-      ['evidence.json', 'live.lock', 'processes.json', 'verify.json'],
-    );
+    // Exactly three client launches (A1, B, A2), no retries.
+    assert.deepEqual(launches(counter), ['A1', 'B', 'A2']);
+
+    // R3: sanitized JSON shape diagnostics are written.
+    assert.ok(existsSync(path.join(runDir, 'out', 'json-shape.json')));
+    // R5: sanitized process diagnostics with MCP start/end pairing.
+    const proc = JSON.parse(readFileSync(path.join(runDir, 'out', 'processes.json'), 'utf8')) as {
+      clients: Array<{ label: string; kind: string }>;
+      mcp_processes: Array<{ end_observed: boolean; lifetime_ms: number | null; session_id_sha256: string }>;
+      mcp_alive_after_run: Array<{ alive_after_run: boolean | null }>;
+      background_server_before: { queried: boolean; state?: string };
+    };
+    for (const label of ['A1', 'B', 'A2']) {
+      assert.ok(proc.clients.some((c) => c.label === label && c.kind === 'client'), `missing client ${label}`);
+    }
+    assert.ok(proc.mcp_processes.length >= 2, 'expected MCP processes');
+    assert.ok(proc.mcp_processes.some((p) => p.end_observed), 'expected at least one observed MCP end');
+    assert.ok(proc.mcp_processes.every((p) => /^[0-9a-f]{64}$/.test(p.session_id_sha256)));
+    assert.ok(proc.mcp_alive_after_run.every((p) => p.alive_after_run !== true), 'own MCP processes must not linger');
+    assert.equal(proc.background_server_before.queried, false);
+    assert.equal(proc.background_server_before.state, 'UNKNOWN');
+
+    // R3: the shape report records names/types only, never values.
+    const shape = readFileSync(path.join(runDir, 'out', 'json-shape.json'), 'utf8');
+    assert.ok(shape.includes('a1') && shape.includes('a2'));
+
+    // R4: raw external stream ids and raw labels never appear in any artifact.
+    const streamIds = readdirSync(streams).filter((n) => n.endsWith('.json')).map((n) => n.slice(0, -'.json'.length));
+    const allArtifacts = readAllText(runDir);
+    for (const id of streamIds) {
+      assert.ok(!allArtifacts.includes(id), `raw stream id leaked into artifacts: ${id}`);
+    }
+    const outText = readAllText(path.join(runDir, 'out'));
+    const rawLabels = new Set<string>();
+    for (const name of readdirSync(streams)) {
+      const stream = JSON.parse(readFileSync(path.join(streams, name), 'utf8')) as { memory?: { label1?: string } };
+      if (stream.memory?.label1 !== undefined) rawLabels.add(stream.memory.label1);
+    }
+    for (const text of roomTexts(path.join(runDir, 'room'))) {
+      for (const token of text.match(/[0-9a-f]{32}/g) ?? []) rawLabels.add(token);
+    }
+    assert.ok(rawLabels.size >= 3, 'expected three distinct raw labels');
+    for (const label of rawLabels) {
+      assert.ok(!outText.includes(label), `raw label leaked into out/: ${label}`);
+    }
 
     // Exactly one activation, bound to participant A.
     const acts = readdirSync(path.join(runDir, 'activations'));
@@ -109,22 +174,6 @@ test('T1/T2: full A1 -> pause -> B -> signal -> A2 lifecycle with a scripted CLI
     // A second paid launch of the same run_id is refused.
     assert.equal(runStand(standRoot, ['--live', '--run-id', 'lifecycle-1', '--src', wrapper], env).status, 2);
 
-    // label1 (the memory label) must not appear anywhere in the room: only two
-    // distinct 128-bit labels exist across Q and R (label2 and label3).
-    const tokens = new Set(roomTexts(path.join(runDir, 'room')).flatMap((t) => t.match(/[0-9a-f]{32}/g) ?? []));
-    assert.equal(tokens.size, 2, `distinct labels in room = ${tokens.size}`);
-
-    // Sanitized process diagnostics: client lifecycles and MCP pids only.
-    const proc = JSON.parse(readFileSync(path.join(runDir, 'out', 'processes.json'), 'utf8')) as {
-      clients: Array<{ label: string; kind: string; lifetime_ms: number | null }>;
-      mcp_starts: Array<{ pid: number | null; ppid: number | null }>;
-    };
-    for (const label of ['A1', 'B', 'A2']) {
-      assert.ok(proc.clients.some((c) => c.label === label && c.kind === 'client'), `missing client ${label}`);
-    }
-    assert.ok(proc.mcp_starts.length >= 2, 'expected MCP start events');
-    assert.ok(proc.mcp_starts.every((s) => s.pid === null || Number.isInteger(s.pid)));
-
     // --clean removes ONLY the named run.
     assert.equal(runStand(standRoot, ['--clean', '--run-id', 'lifecycle-1'], env).status, 0);
     assert.ok(!existsSync(runDir));
@@ -133,7 +182,105 @@ test('T1/T2: full A1 -> pause -> B -> signal -> A2 lifecycle with a scripted CLI
   }
 });
 
-test('T3: new / fork stream modes never PASS', { timeout: 60000 }, () => {
+test('R1: B stream colliding with A1 never PASSes', { timeout: 60000 }, () => {
+  const base = tmpDir('conclave-session-r1-');
+  const standRoot = path.join(base, 'stand');
+  const streams = path.join(base, 'streams');
+  const counter = path.join(base, 'counter.txt');
+  mkdirSync(standRoot, { recursive: true });
+  const wrapper = makeWrapper(base);
+  const env = { CONCLAVE_STUB_STREAM_DIR: streams, CONCLAVE_STUB_COUNTER: counter, CONCLAVE_STUB_B_COPY_A_STREAM: '1' };
+  try {
+    assert.equal(runStand(standRoot, ['--prepare', '--run-id', 'r1', '--pause-ms', '20', '--timeout-ms', '30000'], env).status, 0);
+    const live = runStand(standRoot, ['--live', '--run-id', 'r1', '--src', wrapper], env);
+    assert.notEqual(live.status, 0, live.stdout + live.stderr);
+    // Fail-fast: A2 must not be launched when B is not independent.
+    assert.ok(!launches(counter).includes('A2'), `A2 launched: ${launches(counter).join(',')}`);
+    assert.notEqual(runStand(standRoot, ['--verify', '--run-id', 'r1'], env).status, 0);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('R2: a pause that exceeds the budget never launches B', { timeout: 60000 }, () => {
+  const base = tmpDir('conclave-session-r2-');
+  const standRoot = path.join(base, 'stand');
+  const streams = path.join(base, 'streams');
+  const counter = path.join(base, 'counter.txt');
+  mkdirSync(standRoot, { recursive: true });
+  const wrapper = makeWrapper(base);
+  const env = { CONCLAVE_STUB_STREAM_DIR: streams, CONCLAVE_STUB_COUNTER: counter };
+  try {
+    // The architect's repro: budget 600 ms, pause 1100 ms.
+    assert.equal(runStand(standRoot, ['--prepare', '--run-id', 'r2', '--timeout-ms', '600', '--pause-ms', '1100'], env).status, 0);
+    const live = runStand(standRoot, ['--live', '--run-id', 'r2', '--src', wrapper], env);
+    assert.notEqual(live.status, 0, live.stdout + live.stderr);
+    const roles = launches(counter);
+    assert.ok(!roles.includes('B'), `B was launched after the budget: ${roles.join(',')}`);
+    const evidence = JSON.parse(readFileSync(path.join(standRoot, 'r2', 'out', 'evidence.json'), 'utf8')) as { budgetExceeded?: boolean };
+    assert.equal(evidence.budgetExceeded, true);
+    assert.equal(runStand(standRoot, ['--verify', '--run-id', 'r2'], env).status, 1);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('R6: fail-fast before B when A1 publishes no question', { timeout: 60000 }, () => {
+  const base = tmpDir('conclave-session-r6a-');
+  const standRoot = path.join(base, 'stand');
+  const streams = path.join(base, 'streams');
+  const counter = path.join(base, 'counter.txt');
+  mkdirSync(standRoot, { recursive: true });
+  const wrapper = makeWrapper(base);
+  const env = { CONCLAVE_STUB_STREAM_DIR: streams, CONCLAVE_STUB_COUNTER: counter, CONCLAVE_STUB_NO_QUESTION: '1' };
+  try {
+    assert.equal(runStand(standRoot, ['--prepare', '--run-id', 'r6a', '--pause-ms', '20', '--timeout-ms', '30000'], env).status, 0);
+    const live = runStand(standRoot, ['--live', '--run-id', 'r6a', '--src', wrapper], env);
+    assert.notEqual(live.status, 0, live.stdout + live.stderr);
+    assert.deepEqual(launches(counter), ['A1'], 'no B quota spent after A1 published no question');
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('R6: a missing executable is handled without spending quota', { timeout: 60000 }, () => {
+  const base = tmpDir('conclave-session-r6b-');
+  const standRoot = path.join(base, 'stand');
+  const streams = path.join(base, 'streams');
+  const counter = path.join(base, 'counter.txt');
+  mkdirSync(standRoot, { recursive: true });
+  const env = { CONCLAVE_STUB_STREAM_DIR: streams, CONCLAVE_STUB_COUNTER: counter };
+  try {
+    assert.equal(runStand(standRoot, ['--prepare', '--run-id', 'r6b', '--pause-ms', '20', '--timeout-ms', '30000'], env).status, 0);
+    const live = runStand(standRoot, ['--live', '--run-id', 'r6b', '--src', path.join(base, 'does-not-exist')], env);
+    assert.notEqual(live.status, 0, live.stdout + live.stderr);
+    assert.deepEqual(launches(counter), []);
+    const evidence = JSON.parse(readFileSync(path.join(standRoot, 'r6b', 'out', 'evidence.json'), 'utf8')) as { aborted?: string };
+    assert.match(String(evidence.aborted), /spawn failed/);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('R6: a failing B stops before A2', { timeout: 60000 }, () => {
+  const base = tmpDir('conclave-session-r6c-');
+  const standRoot = path.join(base, 'stand');
+  const streams = path.join(base, 'streams');
+  const counter = path.join(base, 'counter.txt');
+  mkdirSync(standRoot, { recursive: true });
+  const wrapper = makeWrapper(base);
+  const env = { CONCLAVE_STUB_STREAM_DIR: streams, CONCLAVE_STUB_COUNTER: counter, CONCLAVE_STUB_FAIL_ROLE: 'B' };
+  try {
+    assert.equal(runStand(standRoot, ['--prepare', '--run-id', 'r6c', '--pause-ms', '20', '--timeout-ms', '30000'], env).status, 0);
+    const live = runStand(standRoot, ['--live', '--run-id', 'r6c', '--src', wrapper], env);
+    assert.notEqual(live.status, 0, live.stdout + live.stderr);
+    assert.deepEqual(launches(counter), ['A1', 'B'], 'A2 quota must not be spent after B failed');
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('T3: new / fork / last stream modes never PASS', { timeout: 60000 }, () => {
   const base = tmpDir('conclave-session-modes-');
   const standRoot = path.join(base, 'stand');
   const streams = path.join(base, 'streams');
@@ -146,14 +293,28 @@ test('T3: new / fork stream modes never PASS', { timeout: 60000 }, () => {
       assert.equal(runStand(standRoot, ['--prepare', '--run-id', rid, '--pause-ms', '20', '--timeout-ms', '30000'], env).status, 0);
       const live = runStand(standRoot, ['--live', '--run-id', rid, '--src', wrapper, '--a2-session-mode', mode], env);
       assert.equal(live.status, 1, `mode=${mode}: ${live.stdout}${live.stderr}`);
-      const verify = runStand(standRoot, ['--verify', '--run-id', rid], env);
-      assert.equal(verify.status, 1, `mode=${mode} verify`);
+      assert.equal(runStand(standRoot, ['--verify', '--run-id', rid], env).status, 1, `mode=${mode} verify`);
     }
-    // A missing observable A1 id excludes PASS (blocker => INCONCLUSIVE).
     assert.equal(runStand(standRoot, ['--prepare', '--run-id', 'no-id', '--pause-ms', '20', '--timeout-ms', '5000'], env).status, 0);
     const noId = runStand(standRoot, ['--live', '--run-id', 'no-id', '--src', wrapper], { ...env, CONCLAVE_STUB_NO_STREAM_ID: '1' });
     assert.equal(noId.status, 3, noId.stdout + noId.stderr);
     assert.equal(runStand(standRoot, ['--verify', '--run-id', 'no-id'], env).status, 3);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('R3: a nested tagged final result still PASSes', { timeout: 60000 }, () => {
+  const base = tmpDir('conclave-session-nested-');
+  const standRoot = path.join(base, 'stand');
+  const streams = path.join(base, 'streams');
+  mkdirSync(standRoot, { recursive: true });
+  const wrapper = makeWrapper(base);
+  const env = { CONCLAVE_STUB_STREAM_DIR: streams, CONCLAVE_STUB_NESTED_FINAL: '1' };
+  try {
+    assert.equal(runStand(standRoot, ['--prepare', '--run-id', 'nested', '--pause-ms', '20', '--timeout-ms', '30000'], env).status, 0);
+    const live = runStand(standRoot, ['--live', '--run-id', 'nested', '--src', wrapper], env);
+    assert.equal(live.status, 0, live.stdout + live.stderr);
   } finally {
     rmSync(base, { recursive: true, force: true });
   }

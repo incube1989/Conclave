@@ -6,24 +6,26 @@
  *   1. the shared room: exactly one question Q (A -> B) and one linked answer R
  *      (B -> A, reply_to = Q.mid);
  *   2. label placement and NON-leakage: label2 rides in Q, label3 rides in R,
- *      and the memory label (label1) must NOT appear in Q or R;
- *   3. the external OpenCode stream id: A2 must continue the SAME stream as A1
- *      (a mismatch forbids PASS); the MCP session id may legitimately change
- *      between the two client launches;
+ *      the memory label (label1) must NOT appear in Q, R or A2's conclusion;
+ *   3. STREAM IDENTITY (R1): the external OpenCode stream id of A2 must equal
+ *      A1, and B's stream id must be INDEPENDENT (differ from A1). A missing or
+ *      ambiguous id excludes PASS. The external OpenCode stream id is a
+ *      different namespace from the MCP session_id and is never conflated;
  *   4. the independent journals of A and B: the live sequence
  *      A1.send(Q) -> B.inbox(Q) -> B.send(R) -> A2.inbox(R), with text hashes
  *      matching the room in both directions;
- *   5. A2's FINAL STRUCTURED RESULT (both mids, three label hashes, a short
- *      conclusion) classified from stdout in memory;
+ *   5. A2's FINAL STRUCTURED RESULT — recognised ONLY by an explicit marker
+ *      (`conclave_final:true`), so arbitrary JSON from reasoning or tool output
+ *      is never mistaken for the answer;
  *   6. exactly ONE activation for (run_id, A, R.mid), bound to participant A;
  *   7. process exit codes and a persisted budget-exceeded flag.
  *
+ * Anonymisation (R4): expectations hold only SHA-256 of external stream ids and
+ * of MCP session ids — never the raw values. Raw ids and labels live only in
+ * the stand's memory.
+ *
  * Status is `PASS` only when every check holds, `FAIL` on any contradiction,
  * `INCONCLUSIVE` when evidence is missing or cannot be reliably extracted.
- *
- * Labels are never stored raw: only their SHA-256 is kept, and membership in a
- * message is checked by hashing the message's own tokens. This is NOT a defence
- * against a process with full machine access.
  */
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -43,7 +45,7 @@ export interface A2FinalResult {
 }
 
 /**
- * Classification of A2's stdout. `ok` carries the single structured result;
+ * Classification of A2's stdout. `ok` carries the single tagged result;
  * `error` is an explicit final error (MCP_UNAVAILABLE / TIMEOUT) and excludes
  * PASS; `ambiguous` is several distinct results; `missing` is none.
  */
@@ -53,12 +55,17 @@ export type A2FinalClass =
   | { readonly kind: 'ambiguous'; readonly reason: string }
   | { readonly kind: 'missing' };
 
+/** The explicit marker a model answer must carry to be recognised (R3). */
+export const FINAL_MARKER = 'conclave_final';
+
 export interface ResumeExpectations {
   readonly runId: string;
-  readonly externalStreamIdA1: string;
-  readonly externalStreamIdA2: string;
-  readonly bSessionId: string;
-  readonly a2SessionId: string;
+  /** SHA-256 of A1's external OpenCode stream id (empty = missing). */
+  readonly externalStreamIdA1Sha256: string;
+  readonly externalStreamIdA2Sha256: string;
+  readonly externalStreamIdBSha256: string;
+  readonly bSessionIdSha256: string;
+  readonly a2SessionIdSha256: string;
   readonly label1Sha256: string;
   readonly label2Sha256: string;
   readonly label3Sha256: string;
@@ -95,11 +102,15 @@ export interface ResumeObserved {
   readonly message_count: number;
   readonly question_mid: string | null;
   readonly answer_mid: string | null;
-  readonly question_session_id: string | null;
-  readonly answer_session_id: string | null;
   readonly reply_to: string | null;
-  readonly a1_stream_id: string | null;
-  readonly a2_stream_id: string | null;
+  readonly question_session_sha256: string | null;
+  readonly answer_session_sha256: string | null;
+  readonly a2_session_sha256: string | null;
+  readonly a1_stream_id_sha256: string | null;
+  readonly a2_stream_id_sha256: string | null;
+  readonly b_stream_id_sha256: string | null;
+  readonly stream_a1_equals_a2: boolean;
+  readonly stream_b_independent: boolean;
   readonly question_ts: string | null;
   readonly answer_ts: string | null;
   readonly a_send_ts: string | null;
@@ -141,17 +152,15 @@ function optionalExitCode(value: unknown): number | null | undefined {
 
 const ERROR_MARKER_RE = /\b(MCP_UNAVAILABLE|TIMEOUT)\b/;
 
-function parseA2ResultEvidence(value: unknown): A2FinalResult | null {
-  if (!isRecord(value)) {
+function parseTaggedResult(obj: Record<string, unknown>): A2FinalResult | null {
+  if (obj[FINAL_MARKER] !== true) {
     return null;
   }
-  const conclusion = typeof value['conclusion'] === 'string' ? value['conclusion'] : '';
-  // Raw-label shape, as emitted by A2 on stdout.
-  const questionMid = value['question_mid'];
-  const answerMid = value['answer_mid'];
-  const label1 = value['label1'];
-  const label2 = value['label2'];
-  const label3 = value['label3'];
+  const questionMid = obj['question_mid'];
+  const answerMid = obj['answer_mid'];
+  const label1 = obj['label1'];
+  const label2 = obj['label2'];
+  const label3 = obj['label3'];
   if (
     typeof questionMid === 'string' &&
     typeof answerMid === 'string' &&
@@ -165,42 +174,43 @@ function parseA2ResultEvidence(value: unknown): A2FinalResult | null {
       label1Sha256: sha256Hex(label1),
       label2Sha256: sha256Hex(label2),
       label3Sha256: sha256Hex(label3),
-      conclusion,
-    };
-  }
-  // Hashed shape, as persisted in evidence.json (labels already reduced to SHA-256).
-  const qMid = value['questionMid'];
-  const aMid = value['answerMid'];
-  const h1 = value['label1Sha256'];
-  const h2 = value['label2Sha256'];
-  const h3 = value['label3Sha256'];
-  if (
-    typeof qMid === 'string' &&
-    typeof aMid === 'string' &&
-    typeof h1 === 'string' &&
-    typeof h2 === 'string' &&
-    typeof h3 === 'string'
-  ) {
-    return {
-      questionMid: qMid,
-      answerMid: aMid,
-      label1Sha256: h1,
-      label2Sha256: h2,
-      label3Sha256: h3,
-      conclusion,
+      conclusion: typeof obj['conclusion'] === 'string' ? obj['conclusion'] : '',
     };
   }
   return null;
 }
 
+/** Recursively collect tagged results (handles a nested JSON result, R3). */
+function collectTagged(value: unknown, depth: number, acc: A2FinalResult[]): void {
+  if (depth > 4) {
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectTagged(item, depth + 1, acc);
+    }
+    return;
+  }
+  if (typeof value === 'object' && value !== null) {
+    const obj = value as Record<string, unknown>;
+    const tagged = parseTaggedResult(obj);
+    if (tagged !== null) {
+      acc.push(tagged);
+    }
+    for (const child of Object.values(obj)) {
+      collectTagged(child, depth + 1, acc);
+    }
+  }
+}
+
 /**
  * Classify A2's stdout:
  * - an explicit error marker (MCP_UNAVAILABLE/TIMEOUT) anywhere => `error`
- *   (this excludes PASS even if a structured result is also present);
- * - exactly one distinct structured result => `ok`;
- * - several distinct results => `ambiguous`;
+ *   (this excludes PASS even if a tagged result is also present);
+ * - exactly one distinct TAGGED result (`conclave_final:true`) => `ok`;
+ * - several distinct tagged results => `ambiguous`;
  * - none => `missing`.
- * Benign service output after the answer is ignored.
+ * Untagged JSON (reasoning or tool output) is never accepted as the answer.
  */
 export function classifyA2Result(stdout: string): A2FinalClass {
   const results: A2FinalResult[] = [];
@@ -216,7 +226,7 @@ export function classifyA2Result(stdout: string): A2FinalClass {
       markers.add(marker[1] as string);
       continue;
     }
-    if (line[0] !== '{') {
+    if (line[0] !== '{' && line[0] !== '[') {
       continue;
     }
     let parsed: unknown;
@@ -225,12 +235,13 @@ export function classifyA2Result(stdout: string): A2FinalClass {
     } catch {
       continue;
     }
-    const evidence = parseA2ResultEvidence(parsed);
-    if (evidence !== null) {
-      const key = JSON.stringify(evidence);
+    const found: A2FinalResult[] = [];
+    collectTagged(parsed, 0, found);
+    for (const result of found) {
+      const key = JSON.stringify(result);
       if (!seen.has(key)) {
         seen.add(key);
-        results.push(evidence);
+        results.push(result);
       }
     }
   }
@@ -246,7 +257,7 @@ export function classifyA2Result(stdout: string): A2FinalClass {
   return { kind: 'missing' };
 }
 
-/** Extract A2's final structured result, or null when not reliably extractable. */
+/** Extract A2's tagged final result, or null when not reliably extractable. */
 export function parseA2FinalResult(stdout: string): A2FinalResult | null {
   const classified = classifyA2Result(stdout);
   return classified.kind === 'ok' ? classified.result : null;
@@ -264,8 +275,10 @@ export interface StreamIdExtraction {
 /**
  * Extract the machine-readable external stream id from a CLI's JSON output.
  *
- * ASSUMPTION (recorded in the report): the concrete `opencode run --format json`
- * schema is unverified. This tolerant reader accepts a string under any of
+ * This parses the CLI ENVELOPE (format level), deliberately separate from the
+ * model-result parser above. ASSUMPTION (recorded in the report): the concrete
+ * `opencode run --format json` schema is unverified. This tolerant reader
+ * accepts a string under any of
  * `session_id`/`sessionID`/`stream_id`/`streamID`/`session` on a JSON line and
  * refuses to guess when several distinct ids are present.
  */
@@ -312,8 +325,29 @@ export interface McpStart {
   readonly ppid: number | null;
 }
 
-/** Read the MCP `start` events from one journal (pid/ppid only, no argv). */
-export function readMcpStarts(journalDir: string): McpStart[] {
+/** An end event of one MCP server process (sanitized: ids and pids only). */
+export interface McpEnd {
+  readonly ts: string;
+  readonly profile: string;
+  readonly session_id: string;
+  readonly run_id: string;
+  readonly pid: number | null;
+  readonly ppid: number | null;
+}
+
+/** A paired MCP process lifecycle (start + optional end), identifiers hashed. */
+export interface McpProcess {
+  readonly session_id_sha256: string;
+  readonly profile: string;
+  readonly pid: number | null;
+  readonly ppid: number | null;
+  readonly started_at: string;
+  readonly ended_at: string | null;
+  readonly lifetime_ms: number | null;
+  readonly end_observed: boolean;
+}
+
+function readMcpEvents(journalDir: string, eventName: 'start' | 'end'): McpStart[] {
   const file = path.join(journalDir, EVENT_FILE);
   if (!existsSync(file)) {
     return [];
@@ -336,7 +370,7 @@ export function readMcpStarts(journalDir: string): McpStart[] {
     } catch {
       continue;
     }
-    if (!isRecord(parsed) || parsed['event'] !== 'start') {
+    if (!isRecord(parsed) || parsed['event'] !== eventName) {
       continue;
     }
     const ts = parsed['ts'];
@@ -361,6 +395,96 @@ export function readMcpStarts(journalDir: string): McpStart[] {
     });
   }
   return out;
+}
+
+/** Read the MCP `start` events from one journal (pid/ppid only, no argv). */
+export function readMcpStarts(journalDir: string): McpStart[] {
+  return readMcpEvents(journalDir, 'start');
+}
+
+/** Read the MCP `end` events from one journal (pid/ppid only, no argv). */
+export function readMcpEnds(journalDir: string): McpEnd[] {
+  return readMcpEvents(journalDir, 'end');
+}
+
+/** Pair start/end events by session id so start and end are told apart (R5). */
+export function pairMcpProcesses(
+  starts: readonly McpStart[],
+  ends: readonly McpEnd[],
+): McpProcess[] {
+  const endBySession = new Map<string, McpEnd>();
+  for (const end of ends) {
+    endBySession.set(end.session_id, end);
+  }
+  return starts.map((start) => {
+    const end = endBySession.get(start.session_id) ?? null;
+    const startMs = Date.parse(start.ts);
+    const endMs = end !== null ? Date.parse(end.ts) : NaN;
+    const lifetime =
+      Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs ? endMs - startMs : null;
+    return {
+      session_id_sha256: sha256Hex(start.session_id),
+      profile: start.profile,
+      pid: start.pid,
+      ppid: start.ppid,
+      started_at: start.ts,
+      ended_at: end !== null ? end.ts : null,
+      lifetime_ms: lifetime,
+      end_observed: end !== null,
+    };
+  });
+}
+
+function parseA2ResultEvidence(value: unknown): A2FinalResult | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const conclusion = typeof value['conclusion'] === 'string' ? value['conclusion'] : '';
+  // Raw-label shape (only meaningful when tagged); kept for the classifier path.
+  const questionMid = value['question_mid'];
+  const answerMid = value['answer_mid'];
+  const label1 = value['label1'];
+  const label2 = value['label2'];
+  const label3 = value['label3'];
+  if (
+    typeof questionMid === 'string' &&
+    typeof answerMid === 'string' &&
+    typeof label1 === 'string' &&
+    typeof label2 === 'string' &&
+    typeof label3 === 'string'
+  ) {
+    return {
+      questionMid,
+      answerMid,
+      label1Sha256: sha256Hex(label1),
+      label2Sha256: sha256Hex(label2),
+      label3Sha256: sha256Hex(label3),
+      conclusion,
+    };
+  }
+  // Hashed shape, as persisted in evidence.json (labels already reduced to SHA-256).
+  const qMid = value['questionMid'];
+  const aMid = value['answerMid'];
+  const h1 = value['label1Sha256'];
+  const h2 = value['label2Sha256'];
+  const h3 = value['label3Sha256'];
+  if (
+    typeof qMid === 'string' &&
+    typeof aMid === 'string' &&
+    typeof h1 === 'string' &&
+    typeof h2 === 'string' &&
+    typeof h3 === 'string'
+  ) {
+    return {
+      questionMid: qMid,
+      answerMid: aMid,
+      label1Sha256: h1,
+      label2Sha256: h2,
+      label3Sha256: h3,
+      conclusion,
+    };
+  }
+  return null;
 }
 
 function parseA2FinalClass(value: unknown): A2FinalClass | undefined {
@@ -401,19 +525,21 @@ export function parseResumeExpectations(value: unknown): ResumeExpectations | nu
     return null;
   }
   const runId = value['runId'];
-  const externalStreamIdA1 = value['externalStreamIdA1'];
-  const externalStreamIdA2 = value['externalStreamIdA2'];
-  const bSessionId = value['bSessionId'];
-  const a2SessionId = value['a2SessionId'];
+  const externalStreamIdA1Sha256 = value['externalStreamIdA1Sha256'];
+  const externalStreamIdA2Sha256 = value['externalStreamIdA2Sha256'];
+  const externalStreamIdBSha256 = value['externalStreamIdBSha256'];
+  const bSessionIdSha256 = value['bSessionIdSha256'];
+  const a2SessionIdSha256 = value['a2SessionIdSha256'];
   const label1Sha256 = value['label1Sha256'];
   const label2Sha256 = value['label2Sha256'];
   const label3Sha256 = value['label3Sha256'];
   if (
     typeof runId !== 'string' ||
-    typeof externalStreamIdA1 !== 'string' ||
-    typeof externalStreamIdA2 !== 'string' ||
-    typeof bSessionId !== 'string' ||
-    typeof a2SessionId !== 'string' ||
+    typeof externalStreamIdA1Sha256 !== 'string' ||
+    typeof externalStreamIdA2Sha256 !== 'string' ||
+    typeof externalStreamIdBSha256 !== 'string' ||
+    typeof bSessionIdSha256 !== 'string' ||
+    typeof a2SessionIdSha256 !== 'string' ||
     typeof label1Sha256 !== 'string' ||
     typeof label2Sha256 !== 'string' ||
     typeof label3Sha256 !== 'string'
@@ -422,10 +548,11 @@ export function parseResumeExpectations(value: unknown): ResumeExpectations | nu
   }
   const result: {
     runId: string;
-    externalStreamIdA1: string;
-    externalStreamIdA2: string;
-    bSessionId: string;
-    a2SessionId: string;
+    externalStreamIdA1Sha256: string;
+    externalStreamIdA2Sha256: string;
+    externalStreamIdBSha256: string;
+    bSessionIdSha256: string;
+    a2SessionIdSha256: string;
     label1Sha256: string;
     label2Sha256: string;
     label3Sha256: string;
@@ -441,10 +568,11 @@ export function parseResumeExpectations(value: unknown): ResumeExpectations | nu
     aborted?: string;
   } = {
     runId,
-    externalStreamIdA1,
-    externalStreamIdA2,
-    bSessionId,
-    a2SessionId,
+    externalStreamIdA1Sha256,
+    externalStreamIdA2Sha256,
+    externalStreamIdBSha256,
+    bSessionIdSha256,
+    a2SessionIdSha256,
     label1Sha256,
     label2Sha256,
     label3Sha256,
@@ -565,6 +693,10 @@ function checkEventHash(
   }
 }
 
+function shaOrEmpty(value: string): string {
+  return value === '' ? '' : sha256Hex(value);
+}
+
 export function verifySessionResume(evidence: ResumeEvidence): ResumeVerifyResult {
   const exp = evidence.expectations;
   const reasons: string[] = [];
@@ -587,16 +719,25 @@ export function verifySessionResume(evidence: ResumeEvidence): ResumeVerifyResul
   const question: RoomMessage | undefined = questions.length === 1 ? questions[0] : undefined;
   const answer: RoomMessage | undefined = answers.length === 1 ? answers[0] : undefined;
 
+  const qSessionSha = question !== undefined ? sha256Hex(question.session_id) : '';
+  const rSessionSha = answer !== undefined ? sha256Hex(answer.session_id) : '';
+
   const minimalObserved = (): ResumeObserved => ({
     run_id: run[0]?.run_id ?? null,
     message_count: run.length,
     question_mid: question?.mid ?? null,
     answer_mid: answer?.mid ?? null,
-    question_session_id: question?.session_id ?? null,
-    answer_session_id: answer?.session_id ?? null,
     reply_to: answer?.reply_to ?? null,
-    a1_stream_id: exp.externalStreamIdA1 === '' ? null : exp.externalStreamIdA1,
-    a2_stream_id: exp.externalStreamIdA2 === '' ? null : exp.externalStreamIdA2,
+    question_session_sha256: qSessionSha === '' ? null : qSessionSha,
+    answer_session_sha256: rSessionSha === '' ? null : rSessionSha,
+    a2_session_sha256: exp.a2SessionIdSha256 === '' ? null : exp.a2SessionIdSha256,
+    a1_stream_id_sha256: exp.externalStreamIdA1Sha256 === '' ? null : exp.externalStreamIdA1Sha256,
+    a2_stream_id_sha256: exp.externalStreamIdA2Sha256 === '' ? null : exp.externalStreamIdA2Sha256,
+    b_stream_id_sha256: exp.externalStreamIdBSha256 === '' ? null : exp.externalStreamIdBSha256,
+    stream_a1_equals_a2:
+      exp.externalStreamIdA1Sha256 !== '' && exp.externalStreamIdA1Sha256 === exp.externalStreamIdA2Sha256,
+    stream_b_independent:
+      exp.externalStreamIdBSha256 !== '' && exp.externalStreamIdBSha256 !== exp.externalStreamIdA1Sha256,
     question_ts: question?.ts ?? null,
     answer_ts: answer?.ts ?? null,
     a_send_ts: null,
@@ -649,7 +790,7 @@ export function verifySessionResume(evidence: ResumeEvidence): ResumeVerifyResul
     if (answer.reply_to !== question.mid) {
       reasons.push('answer.reply_to does not equal question.mid');
     }
-    if (question.session_id === answer.session_id) {
+    if (qSessionSha === rSessionSha) {
       reasons.push('question and answer session ids are not independent');
     }
     if (exp.questionMid !== undefined && question.mid !== exp.questionMid) {
@@ -696,11 +837,26 @@ export function verifySessionResume(evidence: ResumeEvidence): ResumeVerifyResul
     }
   }
 
-  // --- external stream identity (mandatory) ---
-  if (exp.externalStreamIdA1 === '' || exp.externalStreamIdA2 === '') {
+  // --- external stream identity (R1): A1 == A2 AND B independent ---
+  const extA1 = exp.externalStreamIdA1Sha256;
+  const extA2 = exp.externalStreamIdA2Sha256;
+  const extB = exp.externalStreamIdBSha256;
+  if (extA1 === '' || extA2 === '' || extB === '') {
     inconclusive.push('external stream id is missing');
-  } else if (exp.externalStreamIdA1 !== exp.externalStreamIdA2) {
-    reasons.push('A2 external stream id differs from A1');
+  } else {
+    if (extA1 !== extA2) {
+      reasons.push('A2 external stream id differs from A1');
+    }
+    if (extA1 === extB) {
+      reasons.push('B external stream id equals A1 (streams are not independent)');
+    }
+  }
+  // Never conflate the external OpenCode stream id with an MCP session id.
+  if (
+    extA1 !== '' &&
+    (extA1 === exp.bSessionIdSha256 || extA1 === exp.a2SessionIdSha256)
+  ) {
+    inconclusive.push('external stream id equals an MCP session id (namespaces mixed)');
   }
 
   // --- independent journals ---
@@ -731,14 +887,17 @@ export function verifySessionResume(evidence: ResumeEvidence): ResumeVerifyResul
     if (bSends.some((e) => e.mid !== answer.mid)) {
       reasons.push('journal B shows more than one answer');
     }
-    if (hasJournalA && aSends.some((e) => e.session_id !== question.session_id)) {
+    if (hasJournalA && aSends.some((e) => sha256Hex(e.session_id) !== qSessionSha)) {
       reasons.push('journal A send session id does not match the question session');
     }
-    if (hasJournalA && aInbox.some((e) => e.session_id !== exp.a2SessionId)) {
+    if (hasJournalA && aInbox.some((e) => sha256Hex(e.session_id) !== exp.a2SessionIdSha256)) {
       reasons.push('journal A inbox session id does not match the A2 MCP session');
     }
-    if (hasJournalB && evB.some((e) => e.session_id !== answer.session_id)) {
+    if (hasJournalB && evB.some((e) => sha256Hex(e.session_id) !== rSessionSha)) {
       reasons.push('journal B session id does not match the answer session');
+    }
+    if (answer.session_id !== '' && sha256Hex(answer.session_id) !== exp.bSessionIdSha256) {
+      reasons.push('answer session id does not match expectation');
     }
 
     if (hasJournalA) {
@@ -784,7 +943,7 @@ export function verifySessionResume(evidence: ResumeEvidence): ResumeVerifyResul
     }
   }
 
-  // --- A2 final structured result ---
+  // --- A2 final structured result (tagged only) ---
   const fr = exp.a2FinalResult;
   if (fr === undefined || fr === null || fr.kind === 'missing') {
     inconclusive.push('A2 final structured result could not be extracted');
@@ -811,6 +970,16 @@ export function verifySessionResume(evidence: ResumeEvidence): ResumeVerifyResul
     if (fr.result.conclusion.trim() === '') {
       reasons.push('A2 final result has no conclusion');
     }
+    // R4: the persisted conclusion must never carry a control label.
+    if (textHasHash(fr.result.conclusion, exp.label1Sha256)) {
+      reasons.push('A2 conclusion leaks label1 (memory label)');
+    }
+    if (textHasHash(fr.result.conclusion, exp.label2Sha256)) {
+      reasons.push('A2 conclusion leaks label2');
+    }
+    if (textHasHash(fr.result.conclusion, exp.label3Sha256)) {
+      reasons.push('A2 conclusion leaks label3');
+    }
   }
 
   // --- exit codes (budget was already handled above) ---
@@ -830,32 +999,25 @@ export function verifySessionResume(evidence: ResumeEvidence): ResumeVerifyResul
   const status: ResumeStatus =
     reasons.length > 0 ? 'FAIL' : inconclusive.length > 0 ? 'INCONCLUSIVE' : 'PASS';
 
+  const base = minimalObserved();
   return {
     status,
     ok: status === 'PASS',
     reasons,
     inconclusive,
     observed: {
-      run_id: run[0]?.run_id ?? null,
-      message_count: run.length,
-      question_mid: question?.mid ?? null,
-      answer_mid: answer?.mid ?? null,
-      question_session_id: question?.session_id ?? null,
-      answer_session_id: answer?.session_id ?? null,
-      reply_to: answer?.reply_to ?? null,
-      a1_stream_id: exp.externalStreamIdA1 === '' ? null : exp.externalStreamIdA1,
-      a2_stream_id: exp.externalStreamIdA2 === '' ? null : exp.externalStreamIdA2,
-      question_ts: question?.ts ?? null,
-      answer_ts: answer?.ts ?? null,
+      ...base,
       a_send_ts: earliestTs(aSends),
       b_inbox_ts: earliestTs(bInbox),
       b_send_ts: earliestTs(bSends),
       a_inbox_ts: earliestTs(aInbox),
-      activation_count: activationCount ?? -1,
-      a2_final_kind: fr === undefined || fr === null ? 'absent' : fr.kind,
-      a1_exit_code: exp.a1ExitCode ?? null,
-      b_exit_code: exp.bExitCode ?? null,
-      a2_exit_code: exp.a2ExitCode ?? null,
+      question_session_sha256: qSessionSha === '' ? null : qSessionSha,
+      answer_session_sha256: rSessionSha === '' ? null : rSessionSha,
     },
   };
+}
+
+/** Hash an external identifier for storage in evidence (R4). */
+export function hashIdentifier(value: string): string {
+  return shaOrEmpty(value);
 }

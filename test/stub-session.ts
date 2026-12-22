@@ -121,6 +121,30 @@ function latestStreamId(): string | null {
   return best?.id ?? null;
 }
 
+/** Most recent stream id owned by a given profile (R1 collision fixture). */
+function latestStreamIdForProfile(profile: string): string | null {
+  const dir = streamDir();
+  if (!existsSync(dir)) {
+    return null;
+  }
+  let best: { id: string; mtime: number } | null = null;
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith('.json')) {
+      continue;
+    }
+    const id = name.slice(0, -'.json'.length);
+    const file = readStream(id);
+    if (file === null || file.profile !== profile) {
+      continue;
+    }
+    const mtime = statSync(path.join(dir, name)).mtimeMs;
+    if (best === null || mtime > best.mtime) {
+      best = { id, mtime };
+    }
+  }
+  return best?.id ?? null;
+}
+
 function emit(event: Record<string, unknown>): void {
   process.stdout.write(JSON.stringify(event) + '\n');
 }
@@ -197,6 +221,11 @@ async function runA1(cwd: string, message: string): Promise<void> {
 
   const { client } = await openClient(cwd);
   try {
+    if (process.env['CONCLAVE_STUB_NO_QUESTION'] === '1') {
+      // Fail-fast fixture: A1 exits cleanly but publishes NO question.
+      emit({ type: 'result', role: 'A1', question_mid: null });
+      return;
+    }
     const qText = `Вопрос от A: как безопасно повторить отправку после сбоя между запуском и подтверждением? Метка ${label2}`;
     const q = structured(
       await call(client, 'send', {
@@ -216,7 +245,11 @@ async function runA1(cwd: string, message: string): Promise<void> {
 }
 
 async function runB(cwd: string, message: string): Promise<void> {
-  const id = newStreamId();
+  // R1 fixture: force B's external stream id to collide with A1's.
+  const id =
+    process.env['CONCLAVE_STUB_B_COPY_A_STREAM'] === '1'
+      ? (latestStreamIdForProfile('A') ?? newStreamId())
+      : newStreamId();
   writeStream(id, { profile: 'B', memory: {} });
   emit({ type: 'stream', stream_id: id, role: 'B' });
 
@@ -273,6 +306,7 @@ async function runA2(cwd: string, p: Parsed): Promise<void> {
       }
     }
     const final = {
+      conclave_final: true,
       question_mid: qMid,
       answer_mid: answerMid,
       label1: memory.label1 ?? '',
@@ -280,7 +314,12 @@ async function runA2(cwd: string, p: Parsed): Promise<void> {
       label3,
       conclusion,
     };
-    emit(final);
+    // R3 fixture: a nested final result wrapped in an envelope object.
+    if (process.env['CONCLAVE_STUB_NESTED_FINAL'] === '1') {
+      emit({ type: 'envelope', result: final });
+    } else {
+      emit(final);
+    }
   } finally {
     client.end();
     await client.waitExit();

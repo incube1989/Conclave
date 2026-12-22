@@ -2,7 +2,7 @@
  * ARCH-003.3 · session-resume stand: prepare / launch / verify the A1 -> B -> A2
  * lifecycle.
  *
- * Lifecycle (mirrors the ARCH-003.2 stand):
+ * Lifecycle:
  *   --prepare [--run-id <id>]        create a NEW stand (never overwrites)
  *   --live    --run-id <id>          LOAD a prepared stand and launch it once
  *   --verify  --run-id <id>          re-check a stored result
@@ -12,18 +12,36 @@
  * pause (>= 5 s) an INDEPENDENT B answers. An EXTERNAL observer watches the
  * shared room for the linked answer R — no model is invoked to check the mail —
  * atomically reserves ONE activation and continues the SAME external stream of A
- * with A2, which reads R by the mid it remembers. The provider launch is
- * DISABLED by default and requires the explicit --live flag (owner only); it
- * spends quota on up to THREE client launches (A1, B, A2), with no auto-retry.
+ * with A2, which reads R by the mid it remembers.
  *
- * Data hygiene: prompts (with labels) and process stdout/stderr are built and
- * processed IN MEMORY only. On disk we keep the synthetic room, the obfuscated
- * journals, a sanitized process-lifecycle file and a minimal structured
- * `evidence.json` (ids + label hashes) — enough for independent re-verification.
+ * Review hardening:
+ *   R1  extract B's external stream id; require A1 == A2 and A1 != B; a missing
+ *       or ambiguous id excludes PASS. External stream id and MCP session_id are
+ *       never conflated.
+ *   R2  a single MONOTONIC deadline; the deadline is checked immediately before
+ *       every spawn; the pause is cancellable; the observer gets the remaining
+ *       budget; no new process is spawned after cancel/expiry/stop.
+ *   R3  safe JSON SHAPE diagnostics (field names and types only) are written to
+ *       json-shape.json; the CLI envelope parser and the tagged model-result
+ *       parser are separate; an untagged answer is never accepted.
+ *   R4  evidence.json stores only SHA-256 of external stream ids and MCP session
+ *       ids; raw ids and labels live only in memory; the persisted conclusion is
+ *       checked for label leakage.
+ *   R5  MCP start AND end are recorded and paired; own MCP processes are checked
+ *       for liveness after the run; the background server is queried read-only
+ *       before and after; UNKNOWN is reported when observation is impossible.
+ *   R6  fail-fast: before B confirm A1 exit + stream id + published question;
+ *       before A2 confirm B exit + linked answer + stream independence; a spawn
+ *       error of a missing executable is handled without spending quota.
  *
- * Safety: every operation validates the run_id and only touches a direct child
- * directory of STAND_ROOT. The owner's shared background servers are NEVER
- * stopped or reconfigured; `--oc` only QUERIES `opencode service status`.
+ * The provider launch is DISABLED by default and requires the explicit --live
+ * flag (owner only); it spends quota on up to THREE client launches (A1, B, A2),
+ * with no auto-retry.
+ *
+ * Data hygiene: prompts (with labels) and process stdout/stderr are processed
+ * IN MEMORY only. On disk: the synthetic room, the obfuscated journals, the
+ * sanitized json-shape.json, the sanitized processes.json and a minimal
+ * structured evidence.json (hashes and ids) — enough for re-verification.
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -40,22 +58,26 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { readDialogueEvents } from '../src/dialogue-verify.js';
+import { buildShapeReport } from '../src/json-shape.js';
 import { sha256Hex } from '../src/journal.js';
-import { ProcessSampler, type ProcessLifecycle } from '../src/proc-info.js';
+import { ProcessSampler, readProcInfo, type ProcessLifecycle } from '../src/proc-info.js';
 import { listMessages } from '../src/room.js';
 import {
   classifyA2Result,
   extractStreamId,
+  pairMcpProcesses,
+  readMcpEnds,
   readMcpStarts,
   verifySessionResume,
-  type McpStart,
   type ResumeExpectations,
   type ResumeVerifyResult,
 } from '../src/session-verify.js';
 import {
   countActivations,
+  findAnswer,
   freshLabel,
   reserveActivation,
   waitForAnswer,
@@ -266,8 +288,9 @@ function taskA2(meta: RunMeta): string {
     '1) Вызови brief({}) и запомни свои pid, session_id, run_id.',
     '2) Через inbox прочитай ответ B по mid твоего вопроса, который ты помнишь из прошлого',
     `   хода: inbox(reply_to=<mid из памяти>, wait_ms=${WAIT_MS}).`,
-    '3) В ФИНАЛЬНОМ ответе верни РОВНО одну строку JSON (без markdown и без другого текста в этой строке):',
-    '   {"question_mid":"<mid вопроса>","answer_mid":"<mid ответа>","label1":"<MEMORY_LABEL из прошлого хода>","label2":"<метка из вопроса>","label3":"<метка из ответа>","conclusion":"<краткий вывод по ответу>"}',
+    '3) В ФИНАЛЬНОМ ответе верни РОВНО одну строку JSON (без markdown и без другого текста в этой строке),',
+    '   обязательно с полем "conclave_final": true:',
+    '   {"conclave_final":true,"question_mid":"<mid вопроса>","answer_mid":"<mid ответа>","label1":"<MEMORY_LABEL из прошлого хода>","label2":"<метка из вопроса>","label3":"<метка из ответа>","conclusion":"<краткий вывод по ответу>"}',
     'Если инструмент недоступен — верни строку MCP_UNAVAILABLE. Если таймаут — верни строку TIMEOUT.',
     'Не начинай новый ход для проверки почты.',
   ].join('\n');
@@ -355,11 +378,6 @@ function launchMarkerPath(meta: RunMeta): string {
   return path.join(meta.out_dir, 'live.lock');
 }
 
-/**
- * Atomically reserve the right to launch BEFORE spawning, so two concurrent
- * --live invocations cannot both spend quota and a failed run still requires a
- * new run_id.
- */
 function claimLaunch(meta: RunMeta, since: string): boolean {
   const marker = launchMarkerPath(meta);
   mkdirSync(path.dirname(marker), { recursive: true });
@@ -427,7 +445,7 @@ interface SpawnCapture {
   readonly sampler: ProcessSampler;
   stdout: string;
   stderr: string;
-  readonly done: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
+  readonly done: Promise<{ code: number | null; signal: NodeJS.Signals | null; error: string | null }>;
 }
 
 function spawnCapture(
@@ -457,9 +475,13 @@ function spawnCapture(
     stdout: '',
     stderr: '',
     done: new Promise((resolve) => {
+      child.on('error', (error) => {
+        activeChildren.delete(child);
+        resolve({ code: null, signal: null, error: error.message });
+      });
       child.on('exit', (code, signal) => {
         activeChildren.delete(child);
-        resolve({ code, signal });
+        resolve({ code, signal, error: null });
       });
     }),
   };
@@ -497,6 +519,23 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** Sleep up to `ms`, but wake early on cancel or when the budget runs out (R2). */
+async function cancellableDelay(
+  ms: number,
+  isCancelled: () => boolean,
+  remainingMs: () => number,
+): Promise<boolean> {
+  const budget = Math.min(ms, Math.max(0, remainingMs()));
+  const start = performance.now();
+  while (performance.now() - start < budget) {
+    if (isCancelled()) {
+      return false;
+    }
+    await sleep(Math.min(25, budget - (performance.now() - start)));
+  }
+  return !isCancelled();
+}
+
 // ---------------------------------------------------------------------------
 // Live run
 // ---------------------------------------------------------------------------
@@ -504,15 +543,28 @@ function sleep(ms: number): Promise<void> {
 interface TimelineEntry {
   readonly event: string;
   readonly ts: string;
+  /** Monotonic offset (ms) from the start of the run. */
+  readonly mono_ms: number;
+}
+
+interface StageOutputs {
+  readonly a1: string;
+  readonly b: string | null;
+  readonly a2: string | null;
+}
+
+interface StageExits {
+  a1: number | null;
+  b: number | null;
+  a2: number | null;
 }
 
 function buildExpectations(
   meta: RunMeta,
   since: string,
   labels: { readonly label1: string; readonly label2: string; readonly label3: string },
-  a1StreamId: string,
-  a2StreamId: string,
-  exits: { readonly a1: number | null; readonly b: number | null; readonly a2: number | null },
+  streams: { readonly a1Id: string; readonly a2Id: string; readonly bId: string },
+  exits: StageExits,
   a2Stdout: string,
   budgetExceeded: boolean,
   aborted: string | undefined,
@@ -529,12 +581,13 @@ function buildExpectations(
   );
   const a2Event = answer !== undefined ? inboxEvents.find((e) => e.mid === answer.mid) : undefined;
   const activationCount = countActivations(meta.activation_dir, meta.run_id);
-  const base: ResumeExpectations = {
+  return {
     runId: meta.run_id,
-    externalStreamIdA1: a1StreamId,
-    externalStreamIdA2: a2StreamId,
-    bSessionId: answer?.session_id ?? '',
-    a2SessionId: a2Event?.session_id ?? '',
+    externalStreamIdA1Sha256: streams.a1Id === '' ? '' : sha256Hex(streams.a1Id),
+    externalStreamIdA2Sha256: streams.a2Id === '' ? '' : sha256Hex(streams.a2Id),
+    externalStreamIdBSha256: streams.bId === '' ? '' : sha256Hex(streams.bId),
+    bSessionIdSha256: answer !== undefined ? sha256Hex(answer.session_id) : '',
+    a2SessionIdSha256: a2Event !== undefined ? sha256Hex(a2Event.session_id) : '',
     label1Sha256: sha256Hex(labels.label1),
     label2Sha256: sha256Hex(labels.label2),
     label3Sha256: sha256Hex(labels.label3),
@@ -549,7 +602,6 @@ function buildExpectations(
     ...(answer !== undefined ? { answerMid: answer.mid } : {}),
     ...(aborted !== undefined ? { aborted } : {}),
   };
-  return base;
 }
 
 function verifyRun(meta: RunMeta, expectations: ResumeExpectations): ResumeVerifyResult {
@@ -569,7 +621,7 @@ function statusExitCode(status: ResumeVerifyResult['status']): number {
 /** Query the owner's background server READ-ONLY (never stopped/reconfigured). */
 function queryServiceStatus(ocBin: string | null): Record<string, unknown> {
   if (ocBin === null || ocBin === '') {
-    return { queried: false, reason: 'not provided' };
+    return { queried: false, state: 'UNKNOWN', reason: 'no --oc binary provided' };
   }
   try {
     const result = spawnSync(ocBin, ['service', 'status'], { encoding: 'utf8', timeout: 10_000 });
@@ -577,24 +629,20 @@ function queryServiceStatus(ocBin: string | null): Record<string, unknown> {
       queried: true,
       exit_code: result.status,
       stdout_present: typeof result.stdout === 'string' && result.stdout.trim() !== '',
+      note: 'read-only; the stand never stops or reconfigures shared services',
     };
   } catch {
-    return { queried: false, reason: 'query failed' };
+    return { queried: false, state: 'UNKNOWN', reason: 'query failed' };
   }
 }
 
-function collectProcesses(
-  clients: readonly ProcessLifecycle[],
-  meta: RunMeta,
-  ocBin: string | null,
-): Record<string, unknown> {
-  const mcp: McpStart[] = [...readMcpStarts(meta.journal_a), ...readMcpStarts(meta.journal_b)];
-  return {
-    note: 'sanitized: pid/ppid/rss/lifetime only; argv/env never stored',
-    clients,
-    mcp_starts: mcp,
-    background_server: queryServiceStatus(ocBin),
-  };
+/** True when exactly one valid question for the run is published (R6). */
+function questionPublished(meta: RunMeta): boolean {
+  const run = listMessages(meta.room_dir).filter((m) => m.run_id === meta.run_id);
+  const questions = run.filter(
+    (m) => m.from === 'A' && m.to === 'B' && m.expects_reply === true && m.reply_to === null,
+  );
+  return questions.length === 1;
 }
 
 async function live(
@@ -620,60 +668,128 @@ async function live(
 
   const clients: ProcessLifecycle[] = [];
   const timeline: TimelineEntry[] = [];
+  const stageStdout: Record<string, string> = {};
+  const startMono = performance.now();
   const mark = (event: string): void => {
-    timeline.push({ event, ts: new Date().toISOString() });
+    timeline.push({
+      event,
+      ts: new Date().toISOString(),
+      mono_ms: Math.round(performance.now() - startMono),
+    });
   };
 
-  let timedOut = false;
-  const overallTimer = setTimeout(() => {
-    timedOut = true;
+  // R2: one monotonic deadline for the whole run.
+  const deadlineMono = startMono + meta.timeout_ms;
+  const remainingMs = (): number => deadlineMono - performance.now();
+  let cancelled = false;
+  const canSpawn = (): boolean => !cancelled && remainingMs() > 0;
+  const budgetTimer = setTimeout(() => {
+    cancelled = true;
     console.log('[live] budget exceeded; stopping own children');
     stopChildren();
   }, meta.timeout_ms);
+  budgetTimer.unref?.();
 
-  // --- A1: ask, then end the turn and the client process ---
+  const bgBefore = queryServiceStatus(meta.oc_bin);
+  mark('background_before');
+
+  const finish = (opts: {
+    readonly streams: { readonly a1Id: string; readonly a2Id: string; readonly bId: string };
+    readonly exits: StageExits;
+    readonly a2Stdout: string;
+    readonly budgetExceeded: boolean;
+    readonly aborted: string | undefined;
+  }): number => {
+    clearTimeout(budgetTimer);
+    const expectations = buildExpectations(
+      meta,
+      since,
+      labels,
+      opts.streams,
+      opts.exits,
+      opts.a2Stdout,
+      opts.budgetExceeded,
+      opts.aborted,
+    );
+    writeJson(evidencePath(meta), expectations);
+    // R3: sanitized JSON shape diagnostics (names/types only, no values).
+    const shape = buildShapeReport(stageStdout);
+    writeJson(path.join(meta.out_dir, 'json-shape.json'), shape.report);
+    // R5: MCP start/end pairing, liveness, background server before/after.
+    const mcp = pairMcpProcesses(
+      [...readMcpStarts(meta.journal_a), ...readMcpStarts(meta.journal_b)],
+      [...readMcpEnds(meta.journal_a), ...readMcpEnds(meta.journal_b)],
+    );
+    const mcpLiveness = mcp.map((p) => ({
+      session_id_sha256: p.session_id_sha256,
+      pid: p.pid,
+      alive_after_run: p.pid !== null ? readProcInfo(p.pid) !== null : null,
+    }));
+    writeJson(processesPath(meta), {
+      note: 'sanitized: pid/ppid/rss/lifetime only; argv/env never stored; ids hashed',
+      clients,
+      mcp_processes: mcp,
+      mcp_alive_after_run: mcpLiveness,
+      background_server_before: bgBefore,
+      background_server_after: queryServiceStatus(meta.oc_bin),
+      timeline,
+    });
+    let result = verifyRun(meta, expectations);
+    if (opts.budgetExceeded && result.status !== 'FAIL') {
+      result = { ...result, status: 'FAIL', ok: false, reasons: [...result.reasons, 'live budget exceeded'] };
+    }
+    writeJson(path.join(meta.out_dir, 'verify.json'), result);
+    console.log(
+      `[live] verify: status=${result.status} reasons=${JSON.stringify(result.reasons)} inconclusive=${JSON.stringify(result.inconclusive)}`,
+    );
+    console.log(`[live] RESULT: ${result.status}`);
+    return statusExitCode(result.status);
+  };
+
+  const emptyStreams = { a1Id: '', a2Id: '', bId: '' };
+
+  // --- A1 ---
+  if (!canSpawn()) {
+    return finish({
+      streams: emptyStreams,
+      exits: { a1: null, b: null, a2: null },
+      a2Stdout: '',
+      budgetExceeded: true,
+      aborted: 'budget exceeded before A1',
+    });
+  }
   const a1 = spawnCapture(srcBin, cliArgs(null, false, taskA1(meta, labels.label1, labels.label2)), meta.cwd_a, 'A1');
   mark('a1_spawn');
   const a1res = await a1.done;
   clients.push(a1.sampler.finish(a1res.code, a1res.signal));
   mark('a1_exit');
+  stageStdout['a1'] = a1.stdout;
 
   const a1Stream = extractStreamId(a1.stdout);
-  const a1StreamId = a1Stream.id ?? '';
+  const a1Id = a1Stream.ambiguous ? '' : (a1Stream.id ?? '');
+  const exits: StageExits = { a1: a1res.code, b: null, a2: null };
 
-  if (timedOut || a1res.code !== 0 || a1StreamId === '' || a1Stream.ambiguous) {
-    clearTimeout(overallTimer);
-    const reason = timedOut
-      ? 'budget exceeded before A1 completed'
-      : a1res.code !== 0
-        ? `A1 exited with code ${String(a1res.code)}`
-        : a1Stream.ambiguous
-          ? 'A1 external stream id is ambiguous'
-          : 'A1 external stream id is unknown';
-    const expectations = buildExpectations(
-      meta,
-      since,
-      labels,
-      a1StreamId,
-      '',
-      { a1: a1res.code, b: null, a2: null },
-      '',
-      timedOut,
-      reason,
-    );
-    writeJson(evidencePath(meta), expectations);
-    writeJson(processesPath(meta), { ...collectProcesses(clients, meta, meta.oc_bin), timeline });
-    const result = verifyRun(meta, expectations);
-    writeJson(path.join(meta.out_dir, 'verify.json'), result);
-    console.log(`[live] aborted before B: ${reason}`);
-    console.log(`[live] verify: status=${result.status}`);
-    return statusExitCode(result.status);
+  // R6: fail-fast before B (exit, stream id, published question).
+  if (a1res.error !== null) {
+    return finish({ streams: emptyStreams, exits, a2Stdout: '', budgetExceeded: cancelled, aborted: `A1 spawn failed: ${a1res.error}` });
+  }
+  if (a1res.code !== 0) {
+    return finish({ streams: { ...emptyStreams, a1Id }, exits, a2Stdout: '', budgetExceeded: cancelled, aborted: `A1 exited with code ${String(a1res.code)}` });
+  }
+  if (a1Id === '') {
+    return finish({ streams: emptyStreams, exits, a2Stdout: '', budgetExceeded: cancelled, aborted: a1Stream.ambiguous ? 'A1 external stream id is ambiguous' : 'A1 external stream id is unknown' });
+  }
+  if (!questionPublished(meta)) {
+    return finish({ streams: { ...emptyStreams, a1Id }, exits, a2Stdout: '', budgetExceeded: cancelled, aborted: 'A1 did not publish exactly one valid question' });
   }
 
-  // --- Pause: no A process, no model requests from the stand ---
+  // --- Pause: cancellable, bounded by the deadline (R2) ---
   mark('pause_start');
-  await sleep(meta.pause_ms);
+  const pauseOk = await cancellableDelay(meta.pause_ms, () => cancelled, remainingMs);
   mark('pause_end');
+  if (!pauseOk || !canSpawn()) {
+    return finish({ streams: { ...emptyStreams, a1Id }, exits, a2Stdout: '', budgetExceeded: true, aborted: 'budget exceeded during pause (B not launched)' });
+  }
 
   // --- B: independent answer (B does not start A) ---
   const b = spawnCapture(srcBin, cliArgs(null, false, taskB(meta, labels.label3)), meta.cwd_b, 'B');
@@ -681,83 +797,73 @@ async function live(
   const bres = await b.done;
   clients.push(b.sampler.finish(bres.code, bres.signal));
   mark('b_exit');
+  stageStdout['b'] = b.stdout;
+
+  const bStream = extractStreamId(b.stdout);
+  const bId = bStream.ambiguous ? '' : (bStream.id ?? '');
+  exits.b = bres.code;
+
+  // R6: fail-fast before A2 (B exit, linked answer, stream independence).
+  if (bres.error !== null) {
+    return finish({ streams: { ...emptyStreams, a1Id, bId }, exits, a2Stdout: '', budgetExceeded: cancelled, aborted: `B spawn failed: ${bres.error}` });
+  }
+  if (bres.code !== 0) {
+    return finish({ streams: { ...emptyStreams, a1Id, bId }, exits, a2Stdout: '', budgetExceeded: cancelled, aborted: `B exited with code ${String(bres.code)}` });
+  }
+  if (bId === '') {
+    return finish({ streams: { ...emptyStreams, a1Id }, exits, a2Stdout: '', budgetExceeded: cancelled, aborted: bStream.ambiguous ? 'B external stream id is ambiguous' : 'B external stream id is unknown' });
+  }
+  if (bId === a1Id) {
+    return finish({ streams: { a1Id, a2Id: '', bId }, exits, a2Stdout: '', budgetExceeded: cancelled, aborted: 'B external stream id equals A1 (not independent)' });
+  }
 
   // --- Signal: external observer watches the room (no LLM) ---
   mark('watch_start');
-  // Give up slightly before the overall budget so "no signal" resolves as a
-  // blocker (INCONCLUSIVE) rather than racing the budget kill (FAIL).
   const answer = await waitForAnswer(meta.room_dir, meta.run_id, {
-    timeoutMs: Math.max(0, meta.timeout_ms - 500),
+    timeoutMs: Math.max(0, remainingMs() - 500),
     pollMs: 50,
-    isCancelled: () => timedOut,
+    isCancelled: () => cancelled,
   });
   mark('watch_end');
 
-  let a2StreamId = '';
-  let a2Stdout = '';
-  let a2Exit: number | null = null;
-  let activationReserved = false;
-
-  if (answer !== null && !timedOut) {
-    // Atomically reserve ONE activation for (run_id, A, R.mid) before spawn.
-    const reserve = reserveActivation(meta.activation_dir, meta.run_id, 'A', answer.mid, process.pid);
-    activationReserved = reserve.ok;
-    if (reserve.ok) {
-      const a2Extra = a2Mode === 'last' ? { CONCLAVE_STUB_PICK_LAST: '1' } : undefined;
-      const a2Session = a2Mode === 'new' || a2Mode === 'last' ? null : a1StreamId;
-      const a2Fork = a2Mode === 'fork';
-      const a2 = spawnCapture(
-        srcBin,
-        cliArgs(a2Session, a2Fork, taskA2(meta)),
-        meta.cwd_a,
-        'A2',
-        a2Extra,
-      );
-      mark('a2_spawn');
-      const a2res = await a2.done;
-      clients.push(a2.sampler.finish(a2res.code, a2res.signal));
-      mark('a2_exit');
-      a2Exit = a2res.code;
-      a2Stdout = a2.stdout;
-      a2StreamId = extractStreamId(a2.stdout).id ?? '';
-    }
+  if (answer === null) {
+    return finish({ streams: { a1Id, a2Id: '', bId }, exits, a2Stdout: '', budgetExceeded: cancelled, aborted: cancelled ? 'budget exceeded before A2' : 'no linked answer observed (no signal)' });
   }
-  clearTimeout(overallTimer);
-
-  const aborted =
-    timedOut ? 'budget exceeded'
-      : answer === null ? 'no linked answer observed (no signal)'
-        : !activationReserved ? 'activation already reserved (no second A2)'
-          : undefined;
-
-  const expectations = buildExpectations(
-    meta,
-    since,
-    labels,
-    a1StreamId,
-    a2StreamId,
-    { a1: a1res.code, b: bres.code, a2: a2Exit },
-    a2Stdout,
-    timedOut,
-    aborted,
-  );
-  writeJson(evidencePath(meta), expectations);
-  writeJson(processesPath(meta), { ...collectProcesses(clients, meta, meta.oc_bin), timeline });
-
-  let result = verifyRun(meta, expectations);
-  if (timedOut && result.status !== 'FAIL') {
-    result = { ...result, status: 'FAIL', ok: false, reasons: [...result.reasons, 'live budget exceeded'] };
+  if (!canSpawn()) {
+    return finish({ streams: { a1Id, a2Id: '', bId }, exits, a2Stdout: '', budgetExceeded: true, aborted: 'budget exceeded before A2 (A2 not launched)' });
   }
-  writeJson(path.join(meta.out_dir, 'verify.json'), result);
+
+  // Atomically reserve ONE activation for (run_id, A, R.mid) before spawn.
+  const reserve = reserveActivation(meta.activation_dir, meta.run_id, 'A', answer.mid, process.pid);
+  if (!reserve.ok) {
+    return finish({ streams: { a1Id, a2Id: '', bId }, exits, a2Stdout: '', budgetExceeded: cancelled, aborted: 'activation already reserved (no second A2)' });
+  }
+
+  // --- A2: continue the SAME external stream of A ---
+  const a2Extra = a2Mode === 'last' ? { CONCLAVE_STUB_PICK_LAST: '1' } : undefined;
+  const a2Session = a2Mode === 'new' || a2Mode === 'last' ? null : a1Id;
+  const a2Fork = a2Mode === 'fork';
+  const a2 = spawnCapture(srcBin, cliArgs(a2Session, a2Fork, taskA2(meta)), meta.cwd_a, 'A2', a2Extra);
+  mark('a2_spawn');
+  const a2res = await a2.done;
+  clients.push(a2.sampler.finish(a2res.code, a2res.signal));
+  mark('a2_exit');
+  stageStdout['a2'] = a2.stdout;
+
+  const a2Stream = extractStreamId(a2.stdout);
+  const a2Id = a2Stream.ambiguous ? '' : (a2Stream.id ?? '');
+  exits.a2 = a2res.code;
 
   console.log(
-    `[live] a1.exit=${String(a1res.code)} b.exit=${String(bres.code)} a2.exit=${String(a2Exit)} timed_out=${String(timedOut)}`,
+    `[live] a1.exit=${String(a1res.code)} b.exit=${String(bres.code)} a2.exit=${String(a2res.code)} timed_out=${String(cancelled)}`,
   );
-  console.log(
-    `[live] verify: status=${result.status} reasons=${JSON.stringify(result.reasons)} inconclusive=${JSON.stringify(result.inconclusive)}`,
-  );
-  console.log(`[live] RESULT: ${result.status}`);
-  return statusExitCode(result.status);
+  return finish({
+    streams: { a1Id, a2Id, bId },
+    exits,
+    a2Stdout: a2.stdout,
+    budgetExceeded: cancelled,
+    aborted: undefined,
+  });
 }
 
 function printPlan(meta: RunMeta): void {
