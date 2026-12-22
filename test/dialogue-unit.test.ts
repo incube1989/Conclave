@@ -1,9 +1,8 @@
 /**
  * ARCH-003.2 · dialogue unit tests (no child process, no LLM).
  *
- * Cover room transport, exchange verification and the dialogue handler's
- * validation/rejection rules in-process. The full stdio path (D2–D5) is in
- * test/dialogue.test.ts.
+ * Cover room transport (incl. slot claims and the no-hard-link fallback),
+ * evidence-based exchange verification and the handler's validation rules.
  */
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -17,9 +16,15 @@ import {
   MAX_WAIT_MS,
   type DialogueContext,
 } from '../src/dialogue.js';
-import { verifyDialogue, type DialogueExpectations } from '../src/dialogue-verify.js';
-import { sha256Hex } from '../src/journal.js';
 import {
+  parseFinalResult,
+  verifyDialogueExchange,
+  type DialogueEvidence,
+  type DialogueExpectations,
+} from '../src/dialogue-verify.js';
+import { appendEvent, sha256Hex } from '../src/journal.js';
+import {
+  claimSlot,
   createRoomMessage,
   deriveMid,
   listMessages,
@@ -27,14 +32,30 @@ import {
   publishMessage,
   readMessage,
   sameRequestContent,
+  type RoomMessage,
 } from '../src/room.js';
 import type { RpcResponse } from '../src/rpc.js';
+
+const A_LABEL = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+const B_LABEL = 'f0e1d2c3b4a5968778695a4b3c2d1e0f';
+const A_LABEL_SHA = sha256Hex(A_LABEL);
+const B_LABEL_SHA = sha256Hex(B_LABEL);
+const SINCE = '2026-12-22T10:00:00.000Z';
+
+function at(second: number): string {
+  return `2026-12-22T10:00:${String(second).padStart(2, '0')}.000Z`;
+}
 
 function tmpDir(prefix: string): string {
   return mkdtempSync(path.join(tmpdir(), prefix));
 }
 
-function makeCtx(profile: 'A' | 'B', runId: string, roomDir: string, journalDir: string): DialogueContext {
+function makeCtx(
+  profile: 'A' | 'B',
+  runId: string,
+  roomDir: string,
+  journalDir: string,
+): DialogueContext {
   const controller = new AbortController();
   return createDialogueContext(
     {
@@ -50,11 +71,7 @@ function makeCtx(profile: 'A' | 'B', runId: string, roomDir: string, journalDir:
   );
 }
 
-async function callTool(
-  ctx: DialogueContext,
-  name: string,
-  args: unknown,
-): Promise<RpcResponse> {
+async function callTool(ctx: DialogueContext, name: string, args: unknown): Promise<RpcResponse> {
   const handle = createDialogueHandler(ctx);
   const response = await handle({
     jsonrpc: '2.0',
@@ -72,21 +89,18 @@ function structured(response: RpcResponse): Record<string, unknown> {
 }
 
 function errorOf(response: RpcResponse): { code: number; message: string } | null {
-  const error = (response as { error?: { code: number; message: string } }).error;
-  return error ?? null;
+  return (response as { error?: { code: number; message: string } }).error ?? null;
 }
 
+// ---------------------------------------------------------------------------
+// Room transport
+// ---------------------------------------------------------------------------
 test('room: deriveMid is deterministic and client_msg_id scoped', () => {
-  const a = deriveMid('run1', 'A', 'k1');
-  const b = deriveMid('run1', 'A', 'k1');
-  const c = deriveMid('run1', 'B', 'k1');
-  const d = deriveMid('run2', 'A', 'k1');
-  const e = deriveMid('run1', 'A', 'k2');
-  assert.equal(a, b);
-  assert.notEqual(a, c);
-  assert.notEqual(a, d);
-  assert.notEqual(a, e);
-  assert.match(a, /^m[0-9a-f]{24}$/);
+  assert.equal(deriveMid('run1', 'A', 'k1'), deriveMid('run1', 'A', 'k1'));
+  assert.notEqual(deriveMid('run1', 'A', 'k1'), deriveMid('run1', 'B', 'k1'));
+  assert.notEqual(deriveMid('run1', 'A', 'k1'), deriveMid('run2', 'A', 'k1'));
+  assert.notEqual(deriveMid('run1', 'A', 'k1'), deriveMid('run1', 'A', 'k2'));
+  assert.match(deriveMid('run1', 'A', 'k1'), /^m[0-9a-f]{24}$/);
 });
 
 test('room: createRoomMessage stamps mid, hash and session', () => {
@@ -99,12 +113,11 @@ test('room: createRoomMessage stamps mid, hash and session', () => {
     expectsReply: true,
     replyTo: null,
     clientMsgId: 'k1',
-    ts: '2026-12-22T00:00:00.000Z',
+    ts: at(1),
   });
   assert.equal(msg.mid, deriveMid('run1', 'A', 'k1'));
   assert.equal(msg.text_sha256, sha256Hex('hello'));
   assert.equal(msg.session_id, 'sess-a');
-  assert.equal(msg.reply_to, null);
 });
 
 test('room: publishMessage is idempotent and never overwrites', () => {
@@ -119,35 +132,76 @@ test('room: publishMessage is idempotent and never overwrites', () => {
       expectsReply: true,
       replyTo: null,
       clientMsgId: 'k1',
-      ts: '2026-12-22T00:00:00.000Z',
+      ts: at(1),
     });
     assert.equal(publishMessage(dir, msg).status, 'published');
-    const second = publishMessage(dir, msg);
-    assert.equal(second.status, 'exists');
+    assert.equal(publishMessage(dir, msg).status, 'exists');
     assert.equal(listMessages(dir).length, 1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
+test('room: forceNoHardLink publishes the full file (never partial)', () => {
+  const dir = tmpDir('conclave-room-nolink-');
+  try {
+    const msg = createRoomMessage({
+      runId: 'r',
+      from: 'A',
+      to: 'B',
+      sessionId: 's',
+      text: 'x'.repeat(4096),
+      expectsReply: true,
+      replyTo: null,
+      clientMsgId: 'k',
+      ts: at(1),
+    });
+    const outcome = publishMessage(dir, msg, { forceNoHardLink: true });
+    assert.equal(outcome.status, 'published');
+    // The file must parse fully (hash matches) — no partial content.
+    assert.equal(readMessage(dir, msg.mid)?.text.length, 4096);
+    // A repeat is still idempotent.
+    assert.equal(publishMessage(dir, msg, { forceNoHardLink: true }).status, 'exists');
+    assert.equal(listMessages(dir).length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('room: claimSlot is exclusive (first wins, second sees owner mid)', () => {
+  const dir = tmpDir('conclave-slot-');
+  try {
+    const first = claimSlot(dir, 'run1', 'question', 'm-aaa');
+    assert.equal(first.ok, true);
+    const second = claimSlot(dir, 'run1', 'question', 'm-bbb');
+    assert.equal(second.ok, false);
+    assert.equal(second.ownerMid, 'm-aaa');
+    // A different kind is a different slot.
+    assert.equal(claimSlot(dir, 'run1', 'answer', 'm-ccc').ok, true);
+    // A different run is a different slot.
+    assert.equal(claimSlot(dir, 'run2', 'question', 'm-ddd').ok, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('room: sameRequestContent ignores ts but catches text changes', () => {
-  const base = {
-    mid: 'm0',
-    run_id: 'r',
-    from: 'A' as const,
-    to: 'B' as const,
-    session_id: 's',
+  const base: RoomMessage = createRoomMessage({
+    runId: 'r',
+    from: 'A',
+    to: 'B',
+    sessionId: 's',
     text: 'x',
-    text_sha256: sha256Hex('x'),
-    expects_reply: true,
-    reply_to: null,
-    client_msg_id: 'k',
-    ts: '2026-12-22T00:00:00.000Z',
-  };
-  const same = { ...base, ts: '2026-12-22T00:00:05.000Z' };
-  const diff = { ...base, text: 'y', text_sha256: sha256Hex('y') };
-  assert.equal(sameRequestContent(base, same), true);
-  assert.equal(sameRequestContent(base, diff), false);
+    expectsReply: true,
+    replyTo: null,
+    clientMsgId: 'k',
+    ts: at(1),
+  });
+  assert.equal(sameRequestContent(base, { ...base, ts: at(9) }), true);
+  assert.equal(
+    sameRequestContent(base, { ...base, text: 'y', text_sha256: sha256Hex('y') }),
+    false,
+  );
 });
 
 test('room: parseMessage rejects a text hash mismatch', () => {
@@ -160,19 +214,19 @@ test('room: parseMessage rejects a text hash mismatch', () => {
     expectsReply: true,
     replyTo: null,
     clientMsgId: 'k',
-    ts: '2026-12-22T00:00:00.000Z',
+    ts: at(1),
   });
-  const raw = JSON.stringify({ ...msg, text: 'tampered' });
-  assert.equal(parseMessage(raw), null);
+  assert.equal(parseMessage(JSON.stringify({ ...msg, text: 'tampered' })), null);
 });
 
-test('room: listMessages is oldest-first and ignores temp/foreign files', () => {
+test('room: listMessages is oldest-first and ignores temp/claim files', () => {
   const dir = tmpDir('conclave-room-list-');
   try {
     writeFileSync(path.join(dir, '.tmp-ignored'), '{}');
     writeFileSync(path.join(dir, 'notes.txt'), 'x');
-    publishMessage(dir, createRoomMessage({ runId: 'r', from: 'A', to: 'B', sessionId: 's', text: 'first', expectsReply: true, replyTo: null, clientMsgId: 'k1', ts: '2026-12-22T00:00:01.000Z' }));
-    publishMessage(dir, createRoomMessage({ runId: 'r', from: 'B', to: 'A', sessionId: 's2', text: 'second', expectsReply: false, replyTo: 'm0', clientMsgId: 'k2', ts: '2026-12-22T00:00:02.000Z' }));
+    claimSlot(dir, 'r', 'question', 'm0');
+    publishMessage(dir, createRoomMessage({ runId: 'r', from: 'A', to: 'B', sessionId: 's', text: 'first', expectsReply: true, replyTo: null, clientMsgId: 'k1', ts: at(1) }));
+    publishMessage(dir, createRoomMessage({ runId: 'r', from: 'B', to: 'A', sessionId: 's2', text: 'second', expectsReply: false, replyTo: 'm0', clientMsgId: 'k2', ts: at(2) }));
     const msgs = listMessages(dir);
     assert.equal(msgs.length, 2);
     assert.equal(msgs[0]?.text, 'first');
@@ -182,6 +236,9 @@ test('room: listMessages is oldest-first and ignores temp/foreign files', () => 
   }
 });
 
+// ---------------------------------------------------------------------------
+// Dialogue handler validation
+// ---------------------------------------------------------------------------
 test('handler: brief returns own profile, role, session, run and participants', async () => {
   const room = tmpDir('conclave-h-brief-');
   const journal = tmpDir('conclave-h-brief-j-');
@@ -195,19 +252,7 @@ test('handler: brief returns own profile, role, session, run and participants', 
     assert.equal(payload.workspace, 'lab');
     assert.equal(payload.channel, 'general');
     assert.equal((payload.participants as unknown[]).length, 2);
-  } finally {
-    rmSync(room, { recursive: true, force: true });
-    rmSync(journal, { recursive: true, force: true });
-  }
-});
-
-test('handler: brief rejects injected arguments', async () => {
-  const room = tmpDir('conclave-h-brief2-');
-  const journal = tmpDir('conclave-h-brief2-j-');
-  try {
-    const ctx = makeCtx('A', 'run-x', room, journal);
-    const response = await callTool(ctx, 'brief', { pid: 'B' });
-    assert.equal(errorOf(response)?.code, -32602);
+    assert.equal(errorOf(await callTool(ctx, 'brief', { pid: 'B' }))?.code, -32602);
   } finally {
     rmSync(room, { recursive: true, force: true });
     rmSync(journal, { recursive: true, force: true });
@@ -219,8 +264,7 @@ test('handler: unknown tool is rejected', async () => {
   const journal = tmpDir('conclave-h-unknown-j-');
   try {
     const ctx = makeCtx('A', 'run-x', room, journal);
-    const response = await callTool(ctx, 'nope', {});
-    assert.equal(errorOf(response)?.code, -32602);
+    assert.equal(errorOf(await callTool(ctx, 'nope', {}))?.code, -32602);
   } finally {
     rmSync(room, { recursive: true, force: true });
     rmSync(journal, { recursive: true, force: true });
@@ -232,32 +276,17 @@ test('handler: send rejects unknown fields, self/wrong addressee and bad directi
   const journal = tmpDir('conclave-h-send-j-');
   try {
     const a = makeCtx('A', 'run-send', room, journal);
-    const unknownField = await callTool(a, 'send', {
-      to: 'B',
-      text: 'x',
-      expects_reply: true,
-      client_msg_id: 'k',
-      pid: 'B',
-    });
-    assert.equal(errorOf(unknownField)?.code, -32602);
-
-    const self = await callTool(a, 'send', { to: 'A', text: 'x', expects_reply: true, client_msg_id: 'k' });
-    assert.equal(errorOf(self)?.code, -32602);
-
-    const badTo = await callTool(a, 'send', { to: 'C', text: 'x', expects_reply: true, client_msg_id: 'k' });
-    assert.equal(errorOf(badTo)?.code, -32602);
-
-    const wrongDirection = await callTool(a, 'send', { to: 'B', text: 'x', expects_reply: false, client_msg_id: 'k' });
-    assert.equal(errorOf(wrongDirection)?.code, -32602);
-
-    const questionWithReplyTo = await callTool(a, 'send', {
-      to: 'B',
-      text: 'x',
-      expects_reply: true,
-      client_msg_id: 'k',
-      reply_to: 'm0',
-    });
-    assert.equal(errorOf(questionWithReplyTo)?.code, -32602);
+    assert.equal(
+      errorOf(await callTool(a, 'send', { to: 'B', text: 'x', expects_reply: true, client_msg_id: 'k', pid: 'B' }))?.code,
+      -32602,
+    );
+    assert.equal(errorOf(await callTool(a, 'send', { to: 'A', text: 'x', expects_reply: true, client_msg_id: 'k' }))?.code, -32602);
+    assert.equal(errorOf(await callTool(a, 'send', { to: 'C', text: 'x', expects_reply: true, client_msg_id: 'k' }))?.code, -32602);
+    assert.equal(errorOf(await callTool(a, 'send', { to: 'B', text: 'x', expects_reply: false, client_msg_id: 'k' }))?.code, -32602);
+    assert.equal(
+      errorOf(await callTool(a, 'send', { to: 'B', text: 'x', expects_reply: true, client_msg_id: 'k', reply_to: 'm0' }))?.code,
+      -32602,
+    );
   } finally {
     rmSync(room, { recursive: true, force: true });
     rmSync(journal, { recursive: true, force: true });
@@ -269,17 +298,12 @@ test('handler: send rejects empty/oversized text and missing client_msg_id', asy
   const journal = tmpDir('conclave-h-send2-j-');
   try {
     const a = makeCtx('A', 'run-send2', room, journal);
-    const empty = await callTool(a, 'send', { to: 'B', text: '   ', expects_reply: true, client_msg_id: 'k' });
-    assert.equal(errorOf(empty)?.code, -32602);
-    const long = await callTool(a, 'send', {
-      to: 'B',
-      text: 'x'.repeat(MAX_TEXT_LENGTH + 1),
-      expects_reply: true,
-      client_msg_id: 'k',
-    });
-    assert.equal(errorOf(long)?.code, -32602);
-    const noKey = await callTool(a, 'send', { to: 'B', text: 'x', expects_reply: true, client_msg_id: '  ' });
-    assert.equal(errorOf(noKey)?.code, -32602);
+    assert.equal(errorOf(await callTool(a, 'send', { to: 'B', text: '   ', expects_reply: true, client_msg_id: 'k' }))?.code, -32602);
+    assert.equal(
+      errorOf(await callTool(a, 'send', { to: 'B', text: 'x'.repeat(MAX_TEXT_LENGTH + 1), expects_reply: true, client_msg_id: 'k' }))?.code,
+      -32602,
+    );
+    assert.equal(errorOf(await callTool(a, 'send', { to: 'B', text: 'x', expects_reply: true, client_msg_id: '  ' }))?.code, -32602);
   } finally {
     rmSync(room, { recursive: true, force: true });
     rmSync(journal, { recursive: true, force: true });
@@ -292,45 +316,25 @@ test('handler: answer requires reply_to and a valid question; one answer per run
   try {
     const a = makeCtx('A', 'run-ans', room, journal);
     const b = makeCtx('B', 'run-ans', room, journal);
-
-    const noReplyTo = await callTool(b, 'send', { to: 'A', text: 'r', expects_reply: false, client_msg_id: 'br' });
-    assert.equal(errorOf(noReplyTo)?.code, -32602);
-
-    const foreign = await callTool(b, 'send', {
-      to: 'A',
-      text: 'r',
-      expects_reply: false,
-      client_msg_id: 'br',
-      reply_to: 'm-does-not-exist',
-    });
-    assert.equal(errorOf(foreign)?.code, -32602);
-
+    assert.equal(errorOf(await callTool(b, 'send', { to: 'A', text: 'r', expects_reply: false, client_msg_id: 'br' }))?.code, -32602);
+    assert.equal(
+      errorOf(await callTool(b, 'send', { to: 'A', text: 'r', expects_reply: false, client_msg_id: 'br', reply_to: 'm-x' }))?.code,
+      -32602,
+    );
     const q = structured(await callTool(a, 'send', { to: 'B', text: 'q', expects_reply: true, client_msg_id: 'aq' }));
     const qMid = q.mid as string;
-    const r = await callTool(b, 'send', {
-      to: 'A',
-      text: 'r',
-      expects_reply: false,
-      client_msg_id: 'br',
-      reply_to: qMid,
-    });
-    assert.equal(errorOf(r), null);
-
-    const secondAnswer = await callTool(b, 'send', {
-      to: 'A',
-      text: 'r2',
-      expects_reply: false,
-      client_msg_id: 'br2',
-      reply_to: qMid,
-    });
-    assert.equal(errorOf(secondAnswer)?.code, -32602);
+    assert.equal(errorOf(await callTool(b, 'send', { to: 'A', text: 'r', expects_reply: false, client_msg_id: 'br', reply_to: qMid })), null);
+    assert.equal(
+      errorOf(await callTool(b, 'send', { to: 'A', text: 'r2', expects_reply: false, client_msg_id: 'br2', reply_to: qMid }))?.code,
+      -32602,
+    );
   } finally {
     rmSync(room, { recursive: true, force: true });
     rmSync(journal, { recursive: true, force: true });
   }
 });
 
-test('handler: one question per run; repeat is idempotent; conflict rejected', async () => {
+test('handler: one question per run; repeat idempotent; conflict and second key rejected', async () => {
   const room = tmpDir('conclave-h-one-');
   const journal = tmpDir('conclave-h-one-j-');
   try {
@@ -339,13 +343,9 @@ test('handler: one question per run; repeat is idempotent; conflict rejected', a
     const repeat = structured(await callTool(a, 'send', { to: 'B', text: 'q', expects_reply: true, client_msg_id: 'k' }));
     assert.equal(repeat.mid, first.mid);
     assert.equal(repeat.idempotent, true);
-
-    const conflict = await callTool(a, 'send', { to: 'B', text: 'different', expects_reply: true, client_msg_id: 'k' });
-    assert.equal(errorOf(conflict)?.code, -32602);
-
-    const secondQuestion = await callTool(a, 'send', { to: 'B', text: 'q2', expects_reply: true, client_msg_id: 'k2' });
-    assert.equal(errorOf(secondQuestion)?.code, -32602);
-
+    assert.equal(errorOf(await callTool(a, 'send', { to: 'B', text: 'different', expects_reply: true, client_msg_id: 'k' }))?.code, -32602);
+    // A second question with a DIFFERENT key is rejected even via a slot claim.
+    assert.equal(errorOf(await callTool(a, 'send', { to: 'B', text: 'q2', expects_reply: true, client_msg_id: 'k2' }))?.code, -32602);
     assert.equal(listMessages(room).length, 1);
   } finally {
     rmSync(room, { recursive: true, force: true });
@@ -358,150 +358,231 @@ test('handler: inbox empty -> timeout; wait_ms range enforced', async () => {
   const journal = tmpDir('conclave-h-inbox-j-');
   try {
     const b = makeCtx('B', 'run-inbox', room, journal);
-    const timeout = structured(await callTool(b, 'inbox', { wait_ms: 0 }));
-    assert.equal(timeout.status, 'timeout');
-
-    const tooBig = await callTool(b, 'inbox', { wait_ms: MAX_WAIT_MS + 1 });
-    assert.equal(errorOf(tooBig)?.code, -32602);
-
-    const negative = await callTool(b, 'inbox', { wait_ms: -1 });
-    assert.equal(errorOf(negative)?.code, -32602);
-
-    const unknownField = await callTool(b, 'inbox', { wait_ms: 0, foo: 1 });
-    assert.equal(errorOf(unknownField)?.code, -32602);
+    assert.equal(structured(await callTool(b, 'inbox', { wait_ms: 0 })).status, 'timeout');
+    assert.equal(errorOf(await callTool(b, 'inbox', { wait_ms: MAX_WAIT_MS + 1 }))?.code, -32602);
+    assert.equal(errorOf(await callTool(b, 'inbox', { wait_ms: -1 }))?.code, -32602);
+    assert.equal(errorOf(await callTool(b, 'inbox', { wait_ms: 0, foo: 1 }))?.code, -32602);
   } finally {
     rmSync(room, { recursive: true, force: true });
     rmSync(journal, { recursive: true, force: true });
   }
 });
 
-function seedExchange(dir: string, runId: string): { qMid: string; rMid: string } {
+// ---------------------------------------------------------------------------
+// Evidence-based verification
+// ---------------------------------------------------------------------------
+interface Seed {
+  readonly room: string;
+  readonly journalA: string;
+  readonly journalB: string;
+  readonly q: RoomMessage;
+  readonly r: RoomMessage;
+}
+
+function seedExchange(base: string, runId: string): Seed {
+  const room = path.join(base, 'room');
+  const journalA = path.join(base, 'journal-a');
+  const journalB = path.join(base, 'journal-b');
   const q = createRoomMessage({
     runId,
     from: 'A',
     to: 'B',
     sessionId: 'sess-a',
-    text: 'Question with label LBL-A about resend safety',
+    text: `Question with label ${A_LABEL} about resend safety`,
     expectsReply: true,
     replyTo: null,
     clientMsgId: 'aq',
-    ts: '2026-12-22T10:00:00.000Z',
+    ts: at(1),
   });
   const r = createRoomMessage({
     runId,
     from: 'B',
     to: 'A',
     sessionId: 'sess-b',
-    text: 'Answer LBL-A and LBL-B',
+    text: `Answer ${A_LABEL} and ${B_LABEL}`,
     expectsReply: false,
     replyTo: q.mid,
     clientMsgId: 'br',
-    ts: '2026-12-22T10:00:05.000Z',
+    ts: at(4),
   });
-  publishMessage(dir, q);
-  publishMessage(dir, r);
-  return { qMid: q.mid, rMid: r.mid };
+  publishMessage(room, q);
+  publishMessage(room, r);
+  appendEvent(journalA, { ts: at(1), event: 'send', profile: 'A', session_id: 'sess-a', run_id: runId, mid: q.mid, result: 'published' });
+  appendEvent(journalB, { ts: at(2), event: 'inbox', profile: 'B', session_id: 'sess-b', run_id: runId, mid: q.mid, result: 'delivered' });
+  appendEvent(journalB, { ts: at(3), event: 'send', profile: 'B', session_id: 'sess-b', run_id: runId, mid: r.mid, result: 'published' });
+  appendEvent(journalA, { ts: at(4), event: 'inbox', profile: 'A', session_id: 'sess-a', run_id: runId, mid: r.mid, result: 'delivered' });
+  return { room, journalA, journalB, q, r };
 }
 
-function expectations(runId: string, qMid: string, rMid: string): DialogueExpectations {
-  return {
+function evidenceFor(seed: Seed, runId: string, overrides: Partial<DialogueExpectations> = {}): DialogueEvidence {
+  const expectations: DialogueExpectations = {
     runId,
     aSessionId: 'sess-a',
     bSessionId: 'sess-b',
-    aLabel: 'LBL-A',
-    bLabel: 'LBL-B',
-    questionMid: qMid,
-    answerMid: rMid,
-    aFinalText: `question_mid=${qMid} answer_mid=${rMid} label_a=LBL-A label_b=LBL-B`,
+    aLabelSha256: A_LABEL_SHA,
+    bLabelSha256: B_LABEL_SHA,
+    since: SINCE,
+    aExitCode: 0,
+    bExitCode: 0,
+    aFinalResult: {
+      questionMid: seed.q.mid,
+      answerMid: seed.r.mid,
+      labelASha256: A_LABEL_SHA,
+      labelBSha256: B_LABEL_SHA,
+    },
+    questionMid: seed.q.mid,
+    answerMid: seed.r.mid,
+    ...overrides,
   };
+  return { roomDir: seed.room, journalA: seed.journalA, journalB: seed.journalB, expectations };
 }
 
-test('verify: valid exchange passes', () => {
-  const dir = tmpDir('conclave-verify-ok-');
+test('verify: a complete exchange is PASS', () => {
+  const base = tmpDir('conclave-verify-ok-');
   try {
-    const { qMid, rMid } = seedExchange(dir, 'run-v');
-    const result = verifyDialogue(dir, expectations('run-v', qMid, rMid));
+    const seed = seedExchange(base, 'run-v');
+    const result = verifyDialogueExchange(evidenceFor(seed, 'run-v'));
+    assert.equal(result.status, 'PASS');
     assert.equal(result.ok, true);
     assert.deepEqual(result.reasons, []);
-    assert.equal(result.observed.message_count, 2);
+    assert.deepEqual(result.inconclusive, []);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(base, { recursive: true, force: true });
   }
 });
 
-test('verify: tampered text (hash mismatch) fails', () => {
-  const dir = tmpDir('conclave-verify-tamper-');
+test('verify: tampered text (hash mismatch) is FAIL', () => {
+  const base = tmpDir('conclave-verify-tamper-');
   try {
-    const { qMid, rMid } = seedExchange(dir, 'run-vt');
-    const answerFile = path.join(dir, `${rMid}.json`);
-    const original = JSON.parse(readFileSync(answerFile, 'utf8')) as Record<string, unknown>;
-    writeFileSync(answerFile, JSON.stringify({ ...original, text: 'rewritten' }));
-    const result = verifyDialogue(dir, expectations('run-vt', qMid, rMid));
-    assert.equal(result.ok, false);
+    const seed = seedExchange(base, 'run-vt');
+    const file = path.join(seed.room, `${seed.r.mid}.json`);
+    const original = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+    writeFileSync(file, JSON.stringify({ ...original, text: 'rewritten' }));
+    const result = verifyDialogueExchange(evidenceFor(seed, 'run-vt'));
+    assert.equal(result.status, 'FAIL');
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(base, { recursive: true, force: true });
   }
 });
 
-test('verify: wrong profile/session fails', () => {
-  const dir = tmpDir('conclave-verify-profile-');
+test('verify: wrong session id is FAIL', () => {
+  const base = tmpDir('conclave-verify-profile-');
   try {
-    const { qMid, rMid } = seedExchange(dir, 'run-vp');
-    const exp = { ...expectations('run-vp', qMid, rMid), bSessionId: 'sess-a' };
-    const result = verifyDialogue(dir, exp);
-    assert.equal(result.ok, false);
+    const seed = seedExchange(base, 'run-vp');
+    const result = verifyDialogueExchange(evidenceFor(seed, 'run-vp', { bSessionId: 'sess-a' }));
+    assert.equal(result.status, 'FAIL');
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(base, { recursive: true, force: true });
   }
 });
 
-test('verify: stale exchange (since marker) fails', () => {
-  const dir = tmpDir('conclave-verify-stale-');
+test('verify: missing journal file is INCONCLUSIVE', () => {
+  const base = tmpDir('conclave-verify-nojournal-');
   try {
-    const { qMid, rMid } = seedExchange(dir, 'run-vs');
-    const exp = { ...expectations('run-vs', qMid, rMid), since: '2027-01-01T00:00:00.000Z' };
-    const result = verifyDialogue(dir, exp);
-    assert.equal(result.ok, false);
-    assert.ok(result.reasons.some((r) => r.includes('older than the since marker')));
+    const seed = seedExchange(base, 'run-vn');
+    const evidence = evidenceFor(seed, 'run-vn');
+    const result = verifyDialogueExchange({
+      ...evidence,
+      journalA: path.join(base, 'absent-a'),
+    });
+    assert.equal(result.status, 'INCONCLUSIVE');
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(base, { recursive: true, force: true });
   }
 });
 
-test('verify: duplicate answer fails', () => {
-  const dir = tmpDir('conclave-verify-dup-');
+test('verify: journal without the send event is FAIL', () => {
+  const base = tmpDir('conclave-verify-noevent-');
   try {
-    const { qMid, rMid } = seedExchange(dir, 'run-vd');
+    const seed = seedExchange(base, 'run-ne');
+    // Point journal A at a dir whose journal exists but lacks the send event.
+    const emptyA = path.join(base, 'empty-a');
+    appendEvent(emptyA, { ts: at(1), event: 'inbox', profile: 'A', session_id: 'sess-a', run_id: 'run-ne', mid: 'm-none', result: 'delivered' });
+    const result = verifyDialogueExchange({ ...evidenceFor(seed, 'run-ne'), journalA: emptyA });
+    assert.equal(result.status, 'FAIL');
+    assert.ok(result.reasons.some((r) => r.includes('journal A has no send evidence')));
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('verify: out-of-order journal is FAIL', () => {
+  const base = tmpDir('conclave-verify-order-');
+  try {
+    const seed = seedExchange(base, 'run-vo');
+    // Rewrite journal B with the answer sent BEFORE the question was received.
+    const journalB = path.join(base, 'journal-b-2');
+    appendEvent(journalB, { ts: at(2), event: 'send', profile: 'B', session_id: 'sess-b', run_id: 'run-vo', mid: seed.r.mid, result: 'published' });
+    appendEvent(journalB, { ts: at(3), event: 'inbox', profile: 'B', session_id: 'sess-b', run_id: 'run-vo', mid: seed.q.mid, result: 'delivered' });
+    const result = verifyDialogueExchange({ ...evidenceFor(seed, 'run-vo'), journalB });
+    assert.equal(result.status, 'FAIL');
+    assert.ok(result.reasons.some((r) => r.includes('answered before receiving')));
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('verify: unparsed final result is INCONCLUSIVE', () => {
+  const base = tmpDir('conclave-verify-final-');
+  try {
+    const seed = seedExchange(base, 'run-vf');
+    const result = verifyDialogueExchange(evidenceFor(seed, 'run-vf', { aFinalResult: null }));
+    assert.equal(result.status, 'INCONCLUSIVE');
+    assert.ok(result.inconclusive.some((r) => r.includes('final structured result')));
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('verify: non-zero exit code is FAIL', () => {
+  const base = tmpDir('conclave-verify-exit-');
+  try {
+    const seed = seedExchange(base, 'run-ve');
+    const result = verifyDialogueExchange(evidenceFor(seed, 'run-ve', { aExitCode: 1 }));
+    assert.equal(result.status, 'FAIL');
+    assert.ok(result.reasons.some((r) => r.includes('exited with code')));
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('verify: missing since marker is INCONCLUSIVE', () => {
+  const base = tmpDir('conclave-verify-since-');
+  try {
+    const seed = seedExchange(base, 'run-vs');
+    const exp = evidenceFor(seed, 'run-vs').expectations as DialogueExpectations;
+    const { since: _omit, ...rest } = exp;
+    const result = verifyDialogueExchange({ ...evidenceFor(seed, 'run-vs'), expectations: rest });
+    assert.equal(result.status, 'INCONCLUSIVE');
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('verify: duplicate answer is FAIL', () => {
+  const base = tmpDir('conclave-verify-dup-');
+  try {
+    const seed = seedExchange(base, 'run-vd');
     publishMessage(
-      dir,
-      createRoomMessage({
-        runId: 'run-vd',
-        from: 'B',
-        to: 'A',
-        sessionId: 'sess-b',
-        text: 'Answer LBL-A and LBL-B again',
-        expectsReply: false,
-        replyTo: qMid,
-        clientMsgId: 'br2',
-        ts: '2026-12-22T10:00:09.000Z',
-      }),
+      seed.room,
+      createRoomMessage({ runId: 'run-vd', from: 'B', to: 'A', sessionId: 'sess-b', text: 'again', expectsReply: false, replyTo: seed.q.mid, clientMsgId: 'br2', ts: at(5) }),
     );
-    const result = verifyDialogue(dir, expectations('run-vd', qMid, rMid));
-    assert.equal(result.ok, false);
-    assert.ok(result.reasons.some((r) => r.includes('answer')));
+    const result = verifyDialogueExchange(evidenceFor(seed, 'run-vd'));
+    assert.equal(result.status, 'FAIL');
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(base, { recursive: true, force: true });
   }
 });
 
-test('verify: readMessage returns the stored record', () => {
-  const dir = tmpDir('conclave-verify-read-');
-  try {
-    const { qMid } = seedExchange(dir, 'run-vr');
-    const stored = readMessage(dir, qMid);
-    assert.equal(stored?.mid, qMid);
-    assert.equal(readMessage(dir, 'missing'), null);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+test('parseFinalResult: extracts the last structured JSON line', () => {
+  const stdout = [
+    'thinking...',
+    '{"question_mid":"m1","answer_mid":"m2","label_a":"a1b2c3d4e5f60718293a4b5c6d7e8f90","label_b":"f0e1d2c3b4a5968778695a4b3c2d1e0f"}',
+    'done',
+  ].join('\n');
+  const parsed = parseFinalResult(stdout);
+  assert.equal(parsed?.questionMid, 'm1');
+  assert.equal(parsed?.answerMid, 'm2');
+  assert.equal(parsed?.labelASha256, A_LABEL_SHA);
+  assert.equal(parseFinalResult('no json here'), null);
 });

@@ -1,38 +1,48 @@
 /**
  * ARCH-003.2 · D6 stand: prepare / launch / verify the two-agent dialogue.
  *
- * Default action is PREPARE ONLY (no provider, no quota):
- *   node dist/scripts/dialogue-stand.js --prepare [--run-id <id>]
+ * Lifecycle (R2):
+ *   --prepare [--run-id <id>]        create a NEW stand (never overwrites)
+ *   --live    --run-id <id>          LOAD a prepared stand and launch once
+ *   --verify  --run-id <id>          re-check a stored result
+ *   --clean   --run-id <id>          remove ONLY that run directory
  *
  * The provider launch is DISABLED by default and requires the explicit --live
- * flag (owner only). It spends quota on TWO `src do` runs:
- *   node dist/scripts/dialogue-stand.js --live [--run-id <id>] [--src <bin>]
+ * flag (owner only); it spends quota on TWO `src do` runs. A second --live for
+ * the same run_id is refused.
  *
- * Other actions:
- *   node dist/scripts/dialogue-stand.js --verify --run-id <id>
- *   node dist/scripts/dialogue-stand.js --clean  --run-id <id>
+ * Data hygiene (R3): prompts (with labels) and process stdout/stderr are built
+ * and processed IN MEMORY only. On disk we keep the synthetic room, the
+ * obfuscated journals and a minimal structured `evidence.json` (ids + label
+ * hashes) — enough for an independent re-verification.
  *
- * Design constraints (Tasks/ARCH-003.2_TWO_AGENT_DIALOGUE.md):
- * - two fixed profiles A/Developer and B/Architect, one run_id, one shared room;
- * - process args without a shell, two separate cwd, stdout of one agent is
- *   NEVER passed to the other;
- * - a single 120 s budget; on timeout/cancel only OUR children are killed;
- * - no auto-retries; no arbitrary commands taken from messages;
- * - synthetic text stays in the local room; the journal keeps ids/hashes only.
+ * Safety (R4): every operation validates the run_id and only touches a direct
+ * child directory of STAND_ROOT.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { verifyDialogue, type DialogueExpectations } from '../src/dialogue-verify.js';
+import {
+  parseFinalResult,
+  verifyDialogueExchange,
+  type DialogueExpectations,
+  type DialogueVerifyResult,
+} from '../src/dialogue-verify.js';
+import { sha256Hex } from '../src/journal.js';
 import { listMessages } from '../src/room.js';
 import { initializeClient, StdioClient } from '../src/stdio-client.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
-const STAND_ROOT = path.join(ROOT, '.conclave-local', '003.2');
 const DIALOGUE_ENTRY = path.join(ROOT, 'dist', 'src', 'dialogue.js');
+
+const STAND_ROOT =
+  process.env['CONCLAVE_STAND_ROOT'] !== undefined && process.env['CONCLAVE_STAND_ROOT'].trim() !== ''
+    ? path.resolve(process.env['CONCLAVE_STAND_ROOT'])
+    : path.join(ROOT, '.conclave-local', '003.2');
 
 /** Server limit for inbox.wait_ms. */
 const WAIT_MS = 45_000;
@@ -40,6 +50,8 @@ const WAIT_MS = 45_000;
 const DEFAULT_TIMEOUT_MS = 120_000;
 /** Grace period before SIGKILL when stopping children. */
 const KILL_GRACE_MS = 3_000;
+/** Strict run_id: no separators, no traversal. */
+const RUN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 type Profile = 'A' | 'B';
 
@@ -98,6 +110,22 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
   return args;
 }
 
+function assertRunId(runId: string): void {
+  if (!RUN_ID_RE.test(runId) || runId === '.' || runId === '..') {
+    throw new Error(`invalid run_id: ${runId}`);
+  }
+}
+
+/** Resolve a run directory: validated run_id, direct child of STAND_ROOT only. */
+function resolveRunDir(runId: string): string {
+  assertRunId(runId);
+  const dir = path.join(STAND_ROOT, runId);
+  if (dir === STAND_ROOT || path.dirname(dir) !== STAND_ROOT) {
+    throw new Error(`refusing run dir outside the stand root: ${dir}`);
+  }
+  return dir;
+}
+
 function newRunId(): string {
   return `run-${new Date().toISOString().replace(/[:.]/g, '-')}-${randomBytes(3).toString('hex')}`;
 }
@@ -107,10 +135,7 @@ function writeJson(file: string, value: unknown): void {
   writeFileSync(file, JSON.stringify(value, null, 2) + '\n', 'utf8');
 }
 
-function profileEnv(
-  profile: Profile,
-  meta: RunMeta,
-): Record<string, string> {
+function profileEnv(profile: Profile, meta: RunMeta): Record<string, string> {
   return {
     CONCLAVE_PROFILE: profile,
     CONCLAVE_RUN_ID: meta.run_id,
@@ -133,6 +158,7 @@ function opencodeConfig(meta: RunMeta, profile: Profile): Record<string, unknown
   };
 }
 
+/** A's role task (in memory only; carries A's fresh label). */
 function taskA(meta: RunMeta, aLabel: string): string {
   return [
     `Ты — A (Developer) в диагностическом стенде Conclave (run ${meta.run_id}).`,
@@ -146,16 +172,14 @@ function taskA(meta: RunMeta, aLabel: string): string {
     "3) Отправь вопрос: send(to='B', text=<твой вопрос с меткой>, expects_reply=true, client_msg_id='a-q1').",
     '   Запомни mid вопроса.',
     `4) Вызови inbox(reply_to=<mid вопроса>, wait_ms=${WAIT_MS}) и дождись ответа.`,
-    '5) В ФИНАЛЬНОМ ответе верни ровно эти строки (без лишнего текста):',
-    '   question_mid=<mid вопроса>',
-    '   answer_mid=<mid ответа>',
-    `   label_a=${aLabel}`,
-    '   label_b=<метка из ответа>',
-    'Если инструмент недоступен — верни MCP_UNAVAILABLE. Если таймаут — верни TIMEOUT.',
+    '5) В ФИНАЛЬНОМ ответе верни РОВНО одну строку JSON (без markdown и без другого текста в этой строке):',
+    '   {"question_mid":"<mid вопроса>","answer_mid":"<mid ответа>","label_a":"' + aLabel + '","label_b":"<метка из ответа>"}',
+    'Если инструмент недоступен — верни строку MCP_UNAVAILABLE. Если таймаут — верни строку TIMEOUT.',
     'Не начинай новый ход для проверки почты.',
   ].join('\n');
 }
 
+/** B's role task (in memory only; carries B's fresh label, NOT A's). */
 function taskB(meta: RunMeta, bLabel: string): string {
   return [
     `Ты — B (Architect) в диагностическом стенде Conclave (run ${meta.run_id}).`,
@@ -173,7 +197,10 @@ function taskB(meta: RunMeta, bLabel: string): string {
 }
 
 function prepareRun(runId: string, srcBin: string | undefined, timeoutMs: number): RunMeta {
-  const dir = path.join(STAND_ROOT, runId);
+  const dir = resolveRunDir(runId);
+  if (existsSync(dir)) {
+    throw new Error(`run directory already exists: ${dir}`);
+  }
   const meta: RunMeta = {
     run_id: runId,
     created_at: new Date().toISOString(),
@@ -188,49 +215,40 @@ function prepareRun(runId: string, srcBin: string | undefined, timeoutMs: number
     out_dir: path.join(dir, 'out'),
     timeout_ms: timeoutMs,
   };
-
-  if (existsSync(dir)) {
-    throw new Error(`run directory already exists: ${dir}`);
-  }
   mkdirSync(meta.cwd_a, { recursive: true });
   mkdirSync(meta.cwd_b, { recursive: true });
   mkdirSync(meta.room_dir, { recursive: true });
   mkdirSync(meta.journal_a, { recursive: true });
   mkdirSync(meta.journal_b, { recursive: true });
   mkdirSync(meta.out_dir, { recursive: true });
-
-  const aLabel = randomBytes(16).toString('hex');
-  const bLabel = randomBytes(16).toString('hex');
-
   writeJson(path.join(meta.cwd_a, 'opencode.json'), opencodeConfig(meta, 'A'));
   writeJson(path.join(meta.cwd_b, 'opencode.json'), opencodeConfig(meta, 'B'));
-  writeFileSync(path.join(meta.cwd_a, 'task.txt'), taskA(meta, aLabel) + '\n', 'utf8');
-  writeFileSync(path.join(meta.cwd_b, 'task.txt'), taskB(meta, bLabel) + '\n', 'utf8');
-  writeJson(path.join(dir, 'labels.json'), { aLabel, bLabel });
   writeJson(path.join(dir, 'run.json'), meta);
-  writeFileSync(path.join(meta.out_dir, 'start.txt'), new Date().toISOString() + '\n', 'utf8');
-
   return meta;
 }
 
 function loadMeta(runId: string): RunMeta {
-  const file = path.join(STAND_ROOT, runId, 'run.json');
+  const file = path.join(resolveRunDir(runId), 'run.json');
   if (!existsSync(file)) {
-    throw new Error(`run not found: ${runId}`);
+    throw new Error(`run not prepared: ${runId} (run --prepare first)`);
   }
   return JSON.parse(readFileSync(file, 'utf8')) as RunMeta;
 }
 
-function loadLabels(runId: string): { aLabel: string; bLabel: string } {
-  const file = path.join(STAND_ROOT, runId, 'labels.json');
-  return JSON.parse(readFileSync(file, 'utf8')) as { aLabel: string; bLabel: string };
+function evidencePath(meta: RunMeta): string {
+  return path.join(meta.out_dir, 'evidence.json');
+}
+
+function hasLiveRun(meta: RunMeta): boolean {
+  return existsSync(evidencePath(meta));
 }
 
 async function preflightProfile(meta: RunMeta, profile: Profile): Promise<void> {
+  const preflightJournal = mkdtempSync(path.join(tmpdir(), 'conclave-preflight-'));
   const client = new StdioClient({
     command: meta.node,
     args: [meta.dialogue_entry],
-    env: { ...process.env, ...profileEnv(profile, meta) },
+    env: { ...process.env, ...profileEnv(profile, meta), CONCLAVE_JOURNAL_DIR: preflightJournal },
     cwd: profile === 'A' ? meta.cwd_a : meta.cwd_b,
   });
   try {
@@ -250,6 +268,7 @@ async function preflightProfile(meta: RunMeta, profile: Profile): Promise<void> 
   } finally {
     client.end();
     await client.waitExit();
+    rmSync(preflightJournal, { recursive: true, force: true });
   }
 }
 
@@ -312,8 +331,15 @@ function stopChildren(): void {
   }, KILL_GRACE_MS).unref();
 }
 
-function buildExpectations(meta: RunMeta, aFinalText: string): DialogueExpectations {
-  const { aLabel, bLabel } = loadLabels(meta.run_id);
+function buildExpectations(
+  meta: RunMeta,
+  since: string,
+  aLabel: string,
+  bLabel: string,
+  aFinalStdout: string,
+  aExitCode: number | null,
+  bExitCode: number | null,
+): DialogueExpectations {
   const run = listMessages(meta.room_dir).filter((m) => m.run_id === meta.run_id);
   const question = run.find(
     (m) => m.from === 'A' && m.to === 'B' && m.expects_reply === true && m.reply_to === null,
@@ -321,37 +347,53 @@ function buildExpectations(meta: RunMeta, aFinalText: string): DialogueExpectati
   const answer = run.find(
     (m) => m.from === 'B' && m.to === 'A' && m.expects_reply === false && m.reply_to !== null,
   );
-  const since = readFileSync(path.join(meta.out_dir, 'start.txt'), 'utf8').trim();
   return {
     runId: meta.run_id,
     aSessionId: question?.session_id ?? '',
     bSessionId: answer?.session_id ?? '',
-    aLabel,
-    bLabel,
+    aLabelSha256: sha256Hex(aLabel),
+    bLabelSha256: sha256Hex(bLabel),
     since,
-    aFinalText,
+    aExitCode,
+    bExitCode,
+    aFinalResult: parseFinalResult(aFinalStdout),
     ...(question !== undefined ? { questionMid: question.mid } : {}),
     ...(answer !== undefined ? { answerMid: answer.mid } : {}),
   };
 }
 
-function verifyRun(meta: RunMeta, aFinalText: string): ReturnType<typeof verifyDialogue> {
-  const exp = buildExpectations(meta, aFinalText);
-  const result = verifyDialogue(meta.room_dir, exp);
-  writeJson(path.join(meta.out_dir, 'expectations.json'), exp);
-  writeJson(path.join(meta.out_dir, 'verify.json'), result);
-  return result;
+function verifyRun(meta: RunMeta, expectations: DialogueExpectations): DialogueVerifyResult {
+  return verifyDialogueExchange({
+    roomDir: meta.room_dir,
+    journalA: meta.journal_a,
+    journalB: meta.journal_b,
+    expectations,
+  });
 }
 
-async function live(meta: RunMeta): Promise<number> {
-  const srcBin = meta.src_bin ?? process.env['CONCLAVE_SRC_BIN'] ?? 'src';
-  console.log(`[live] launching pair in ${path.join(STAND_ROOT, meta.run_id)}`);
+function statusExitCode(status: DialogueVerifyResult['status']): number {
+  return status === 'PASS' ? 0 : status === 'FAIL' ? 1 : 3;
+}
+
+async function live(meta: RunMeta, srcBinOverride: string | undefined): Promise<number> {
+  if (hasLiveRun(meta)) {
+    process.stderr.write(
+      `dialogue-stand: run ${meta.run_id} already has a live result; refusing a second paid launch\n`,
+    );
+    return 2;
+  }
+  const srcBin = srcBinOverride ?? meta.src_bin ?? process.env['CONCLAVE_SRC_BIN'] ?? 'src';
+  console.log(`[live] launching pair in ${resolveRunDir(meta.run_id)}`);
   console.log(`[live] src bin: ${srcBin} | budget: ${meta.timeout_ms} ms | two runs spend quota`);
 
-  const taskAText = readFileSync(path.join(meta.cwd_a, 'task.txt'), 'utf8').trim();
-  const taskBText = readFileSync(path.join(meta.cwd_b, 'task.txt'), 'utf8').trim();
+  const since = new Date().toISOString();
+  const aLabel = randomBytes(16).toString('hex');
+  const bLabel = randomBytes(16).toString('hex');
+  const taskAText = taskA(meta, aLabel);
+  const taskBText = taskB(meta, bLabel);
 
-  // Start B first (it waits), then A. No stdout is shared between them.
+  // Start B first (it waits), then A. Tasks are passed as argv; stdout of one
+  // agent is never shared with the other.
   const b = spawnCapture(srcBin, ['do', '--skip-update', taskBText], meta.cwd_b);
   const a = spawnCapture(srcBin, ['do', '--skip-update', taskAText], meta.cwd_a);
 
@@ -365,35 +407,43 @@ async function live(meta: RunMeta): Promise<number> {
   const [aResult, bResult] = await Promise.all([a.done, b.done]);
   clearTimeout(timer);
 
-  writeFileSync(path.join(meta.out_dir, 'a.stdout.txt'), a.stdout, 'utf8');
-  writeFileSync(path.join(meta.out_dir, 'a.stderr.txt'), a.stderr, 'utf8');
-  writeFileSync(path.join(meta.out_dir, 'b.stdout.txt'), b.stdout, 'utf8');
-  writeFileSync(path.join(meta.out_dir, 'b.stderr.txt'), b.stderr, 'utf8');
-  writeJson(path.join(meta.out_dir, 'exit.json'), {
-    timed_out: timedOut,
-    a: { code: aResult.code, signal: aResult.signal },
-    b: { code: bResult.code, signal: bResult.signal },
-  });
+  const expectations = buildExpectations(
+    meta,
+    since,
+    aLabel,
+    bLabel,
+    a.stdout,
+    aResult.code,
+    bResult.code,
+  );
+  // Minimal structured evidence only (ids + label hashes); no prompts, no stdout.
+  writeJson(evidencePath(meta), expectations);
 
-  const result = verifyRun(meta, a.stdout);
+  let result = verifyRun(meta, expectations);
+  if (timedOut) {
+    result = {
+      ...result,
+      status: 'FAIL',
+      ok: false,
+      reasons: [...result.reasons, 'live budget exceeded'],
+    };
+  }
+  writeJson(path.join(meta.out_dir, 'verify.json'), result);
+
   console.log(
     `[live] a.exit=${String(aResult.code)} b.exit=${String(bResult.code)} timed_out=${String(timedOut)}`,
   );
-  console.log(`[live] verify: ${JSON.stringify({ ok: result.ok, reasons: result.reasons })}`);
-  if (timedOut) {
-    console.log('[live] RESULT: FAIL (budget exceeded)');
-    return 1;
-  }
-  if (result.ok) {
-    console.log('[live] RESULT: PASS (pending independent review)');
-    return 0;
-  }
-  console.log('[live] RESULT: FAIL / INCONCLUSIVE (see out/verify.json)');
-  return 1;
+  console.log(
+    `[live] verify: status=${result.status} reasons=${JSON.stringify(result.reasons)} inconclusive=${JSON.stringify(result.inconclusive)}`,
+  );
+  console.log(
+    `[live] RESULT: ${result.status === 'PASS' ? 'PASS (pending independent review)' : result.status}`,
+  );
+  return statusExitCode(result.status);
 }
 
 function printPlan(meta: RunMeta): void {
-  const dir = path.join(STAND_ROOT, meta.run_id);
+  const dir = resolveRunDir(meta.run_id);
   const src = meta.src_bin ?? process.env['CONCLAVE_SRC_BIN'] ?? 'src';
   console.log('--- ARCH-003.2 dialogue stand prepared (no provider launched) ---');
   console.log(`run_id      : ${meta.run_id}`);
@@ -410,7 +460,7 @@ function printPlan(meta: RunMeta): void {
   console.log(`  node dist/scripts/dialogue-stand.js --live --run-id ${meta.run_id}`);
   console.log('');
   console.log('Local verification (after the run):');
-  console.log(`  node dist/scripts/verify-dialogue.js --room "${meta.room_dir}" --report "${path.join(meta.out_dir, 'expectations.json')}"`);
+  console.log(`  node dist/scripts/verify-dialogue.js --room "${meta.room_dir}" --journal-a "${meta.journal_a}" --journal-b "${meta.journal_b}" --report "${evidencePath(meta)}"`);
   console.log('');
   console.log('Cleanup (this run only):');
   console.log(`  node dist/scripts/dialogue-stand.js --clean --run-id ${meta.run_id}`);
@@ -426,57 +476,68 @@ async function main(): Promise<void> {
     return;
   }
 
-  if (args.clean) {
-    if (args.runId === undefined) {
-      process.stderr.write('dialogue-stand --clean requires --run-id <id>\n');
-      process.exit(2);
-      return;
-    }
-    const dir = path.join(STAND_ROOT, args.runId);
-    if (!dir.startsWith(STAND_ROOT)) {
-      process.stderr.write('dialogue-stand: refusing to remove outside the stand root\n');
-      process.exit(2);
-      return;
-    }
-    rmSync(dir, { recursive: true, force: true });
-    console.log(`removed ${dir}`);
-    return;
-  }
-
-  if (args.verify) {
-    if (args.runId === undefined) {
-      process.stderr.write('dialogue-stand --verify requires --run-id <id>\n');
-      process.exit(2);
-      return;
-    }
-    const meta = loadMeta(args.runId);
-    const aStdoutFile = path.join(meta.out_dir, 'a.stdout.txt');
-    const aFinalText = existsSync(aStdoutFile) ? readFileSync(aStdoutFile, 'utf8') : '';
-    const result = verifyRun(meta, aFinalText);
-    console.log(JSON.stringify({ ok: result.ok, reasons: result.reasons, observed: result.observed }));
-    process.exit(result.ok ? 0 : 1);
-    return;
-  }
-
-  const runId = args.runId ?? newRunId();
-  const timeoutMs = args.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const meta = prepareRun(runId, args.srcBin, timeoutMs);
-
   try {
+    if (args.clean) {
+      if (args.runId === undefined) {
+        process.stderr.write('dialogue-stand --clean requires --run-id <id>\n');
+        process.exit(2);
+        return;
+      }
+      const dir = resolveRunDir(args.runId);
+      rmSync(dir, { recursive: true, force: true });
+      console.log(`removed ${dir}`);
+      return;
+    }
+
+    if (args.verify) {
+      if (args.runId === undefined) {
+        process.stderr.write('dialogue-stand --verify requires --run-id <id>\n');
+        process.exit(2);
+        return;
+      }
+      const meta = loadMeta(args.runId);
+      if (!hasLiveRun(meta)) {
+        process.stderr.write(`dialogue-stand: no live result for ${args.runId}\n`);
+        process.exit(2);
+        return;
+      }
+      const expectations = JSON.parse(readFileSync(evidencePath(meta), 'utf8')) as DialogueExpectations;
+      const result = verifyRun(meta, expectations);
+      console.log(
+        JSON.stringify({
+          status: result.status,
+          ok: result.ok,
+          reasons: result.reasons,
+          inconclusive: result.inconclusive,
+          observed: result.observed,
+        }),
+      );
+      process.exit(statusExitCode(result.status));
+      return;
+    }
+
+    if (args.live) {
+      if (args.runId === undefined) {
+        process.stderr.write('dialogue-stand --live requires --run-id <id>\n');
+        process.exit(2);
+        return;
+      }
+      const meta = loadMeta(args.runId);
+      const code = await live(meta, args.srcBin);
+      process.exit(code);
+      return;
+    }
+
+    // Default: --prepare (or bare invocation) creates a NEW stand.
+    const runId = args.runId ?? newRunId();
+    const timeoutMs = args.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const meta = prepareRun(runId, args.srcBin, timeoutMs);
     await preflight(meta);
-  } catch (error) {
-    process.stderr.write(`dialogue-stand: preflight failed: ${(error as Error).message}\n`);
-    process.exit(3);
-    return;
-  }
-
-  if (!args.live) {
     printPlan(meta);
-    return;
+  } catch (error) {
+    process.stderr.write(`dialogue-stand: ${(error as Error).message}\n`);
+    process.exit(3);
   }
-
-  const code = await live(meta);
-  process.exit(code);
 }
 
 process.on('SIGINT', () => {

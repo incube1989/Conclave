@@ -38,11 +38,15 @@ import {
   type Profile,
 } from './probe.js';
 import {
+  claimSlot,
   createRoomMessage,
+  deriveMid,
   listMessages,
   publishMessage,
+  readMessage,
   sameRequestContent,
   type RoomMessage,
+  type SlotKind,
 } from './room.js';
 import { extractId, fail, respond, serveStdio, type RpcResponse } from './rpc.js';
 
@@ -270,11 +274,11 @@ function handleBrief(
 const SEND_KEYS = ['to', 'text', 'expects_reply', 'client_msg_id', 'reply_to'] as const;
 const INBOX_KEYS = ['reply_to', 'wait_ms'] as const;
 
-function handleSend(
+async function handleSend(
   args: unknown,
   ctx: DialogueContext,
   id: string | number | null,
-): RpcResponse {
+): Promise<RpcResponse> {
   if (!isObject(args)) {
     return reject(id, 'send requires an object argument');
   }
@@ -339,9 +343,33 @@ function handleSend(
     }
   }
 
+  const mid = deriveMid(ctx.runId, ctx.profile, clientMsgId);
+  const msg = createRoomMessage({
+    runId: ctx.runId,
+    from: ctx.profile,
+    to,
+    sessionId: ctx.sessionId,
+    text,
+    expectsReply,
+    replyTo,
+    clientMsgId,
+    ts: ctx.now().toISOString(),
+  });
+
+  // Idempotent repeat: the message for this key already exists.
+  const existing = readMessage(ctx.roomDir, mid);
+  if (existing !== null) {
+    if (!sameRequestContent(existing, msg)) {
+      return reject(id, 'send: conflicting content for the same client_msg_id');
+    }
+    logSend(ctx, msg.mid, to, expectsReply, 'idempotent');
+    return ok(id, sendPayload(existing, true));
+  }
+
+  // At most one question and one answer per run (fast path for a clear error).
   const runMessages = listMessages(ctx.roomDir).filter((m) => m.run_id === ctx.runId);
   const own = runMessages.filter((m) => m.from === ctx.profile);
-  if (own.length > 0 && !own.some((m) => m.client_msg_id === clientMsgId)) {
+  if (own.length > 0) {
     return reject(
       id,
       ctx.profile === 'A' ? 'send: only one question per run' : 'send: only one answer per run',
@@ -357,45 +385,81 @@ function handleSend(
     }
   }
 
-  const msg = createRoomMessage({
-    runId: ctx.runId,
-    from: ctx.profile,
-    to,
-    sessionId: ctx.sessionId,
-    text,
-    expectsReply,
-    replyTo,
-    clientMsgId,
-    ts: ctx.now().toISOString(),
-  });
+  // Atomic slot claim: guarantees the one-question / one-answer rule even
+  // across concurrent processes (see src/room.ts claimSlot).
+  const kind: SlotKind = ctx.profile === 'A' ? 'question' : 'answer';
+  const claim = claimSlot(ctx.roomDir, ctx.runId, kind, mid);
+  if (!claim.ok) {
+    if (claim.ownerMid === mid) {
+      // A concurrent identical request owns the slot; wait for it to publish.
+      const published = await waitForMessage(ctx, mid, 2000);
+      if (published !== null) {
+        logSend(ctx, mid, to, expectsReply, 'idempotent');
+        return ok(id, sendPayload(published, true));
+      }
+      return reject(id, 'send: concurrent publish did not complete');
+    }
+    return reject(
+      id,
+      ctx.profile === 'A' ? 'send: only one question per run' : 'send: only one answer per run',
+    );
+  }
+
   const outcome = publishMessage(ctx.roomDir, msg);
   if (outcome.status === 'exists') {
     if (!sameRequestContent(outcome.existing, msg)) {
       return reject(id, 'send: conflicting content for the same client_msg_id');
     }
-    ctx.logEvent({
-      ts: ctx.now().toISOString(),
-      event: 'send',
-      profile: ctx.profile,
-      run_id: ctx.runId,
-      mid: msg.mid,
-      to,
-      expects_reply: expectsReply,
-      result: 'idempotent',
-    });
+    logSend(ctx, msg.mid, to, expectsReply, 'idempotent');
     return ok(id, sendPayload(outcome.existing, true));
   }
+  logSend(ctx, msg.mid, to, expectsReply, 'published');
+  return ok(id, sendPayload(msg, false));
+}
+
+/** Append a `send` event (obfuscated: ids and result only, no text). */
+function logSend(
+  ctx: DialogueContext,
+  mid: string,
+  to: Profile,
+  expectsReply: boolean,
+  result: string,
+): void {
   ctx.logEvent({
     ts: ctx.now().toISOString(),
     event: 'send',
     profile: ctx.profile,
+    session_id: ctx.sessionId,
     run_id: ctx.runId,
-    mid: msg.mid,
+    mid,
     to,
     expects_reply: expectsReply,
-    result: 'published',
+    result,
   });
-  return ok(id, sendPayload(msg, false));
+}
+
+/** Poll for a specific message until it appears or the timeout elapses. */
+async function waitForMessage(
+  ctx: DialogueContext,
+  mid: string,
+  timeoutMs: number,
+): Promise<RoomMessage | null> {
+  const start = ctx.now().getTime();
+  for (;;) {
+    const found = readMessage(ctx.roomDir, mid);
+    if (found !== null) {
+      return found;
+    }
+    if (ctx.isCancelled()) {
+      return null;
+    }
+    const nowMs = ctx.now().getTime();
+    const elapsed = nowMs - start;
+    if (elapsed >= timeoutMs) {
+      return null;
+    }
+    await ctx.sleep(Math.min(POLL_INTERVAL_MS, timeoutMs - elapsed));
+  }
 }
 
 /** Select the single addressed record that matches the inbox request. */
@@ -460,6 +524,7 @@ async function handleInbox(
         ts: ctx.now().toISOString(),
         event: 'inbox',
         profile: ctx.profile,
+        session_id: ctx.sessionId,
         run_id: ctx.runId,
         mid: found.mid,
         text_sha256: found.text_sha256,
@@ -479,6 +544,7 @@ async function handleInbox(
         ts: ctx.now().toISOString(),
         event: 'inbox',
         profile: ctx.profile,
+        session_id: ctx.sessionId,
         run_id: ctx.runId,
         waited_ms: waitedMs,
         result: 'timeout',

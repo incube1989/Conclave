@@ -1,5 +1,5 @@
 /**
- * ARCH-003.2 · dialogue integration tests (D2–D5).
+ * ARCH-003.2 · dialogue integration tests (D2–D5 + R5).
  *
  * These spawn the REAL compiled dialogue stdio server as child processes and
  * talk JSON-RPC to them. No LLM, no network. The live pair (D6) is performed
@@ -12,13 +12,17 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { verifyDialogue } from '../src/dialogue-verify.js';
+import { parseFinalResult, verifyDialogueExchange } from '../src/dialogue-verify.js';
+import { sha256Hex } from '../src/journal.js';
 import { listMessages } from '../src/room.js';
 import { initializeClient, StdioClient, type RpcMessage } from '../src/stdio-client.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
 const DIALOGUE_ENTRY = path.resolve(HERE, '..', 'src', 'dialogue.js');
+
+const A_LABEL = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+const B_LABEL = 'f0e1d2c3b4a5968778695a4b3c2d1e0f';
 
 function tmpDir(prefix: string): string {
   return mkdtempSync(path.join(tmpdir(), prefix));
@@ -73,8 +77,7 @@ function payload(message: RpcMessage): Record<string, unknown> {
 }
 
 function toolNames(message: RpcMessage): string[] {
-  const result = message.result as { tools: Array<{ name: string }> };
-  return result.tools.map((tool) => tool.name).sort();
+  return (message.result as { tools: Array<{ name: string }> }).tools.map((t) => t.name).sort();
 }
 
 function toolError(message: RpcMessage): { code: number; message: string } | undefined {
@@ -101,10 +104,8 @@ test('D2: two servers from cwd with spaces expose three tools and one run', { ti
   try {
     await initializeClient(a, 'd2-a');
     await initializeClient(b, 'd2-b');
-
     assert.deepEqual(toolNames(await a.call('tools/list', {})), ['brief', 'inbox', 'send']);
     assert.deepEqual(toolNames(await b.call('tools/list', {})), ['brief', 'inbox', 'send']);
-
     const pa = payload(await callTool(a, 'brief', {}));
     const pb = payload(await callTool(b, 'brief', {}));
     assert.equal(pa.pid, 'A');
@@ -127,37 +128,39 @@ test('D2: two servers from cwd with spaces expose three tools and one run', { ti
 // ---------------------------------------------------------------------------
 // D3 · full exchange, both arrival orders, exactly two room messages
 // ---------------------------------------------------------------------------
-async function runExchange(
-  base: string,
-  rid: string,
-  waitFirst: boolean,
-): Promise<{ qMid: string; rMid: string; room: string }> {
+interface Exchange {
+  readonly qMid: string;
+  readonly rMid: string;
+  readonly room: string;
+  readonly journalA: string;
+  readonly journalB: string;
+}
+
+async function runExchange(base: string, rid: string, waitFirst: boolean): Promise<Exchange> {
   const room = path.join(base, 'room');
-  const a = start('A', rid, room, path.join(base, 'ja'));
-  const b = start('B', rid, room, path.join(base, 'jb'));
+  const journalA = path.join(base, 'ja');
+  const journalB = path.join(base, 'jb');
+  const a = start('A', rid, room, journalA);
+  const b = start('B', rid, room, journalB);
   try {
     await initializeClient(a, 'd3-a');
     await initializeClient(b, 'd3-b');
 
-    const qText = 'Question: how to resend safely? label LBL-A';
-    const rText = 'Answer: resend is safe; LBL-A and LBL-B';
+    const qText = `Question: how to resend safely? label ${A_LABEL}`;
+    const rText = `Answer: resend is safe; ${A_LABEL} and ${B_LABEL}`;
 
     let qMid: string;
     if (waitFirst) {
       const pending = callTool(b, 'inbox', { wait_ms: 10000 });
       await delay(120);
-      qMid = str(
-        payload(await callTool(a, 'send', { to: 'B', text: qText, expects_reply: true, client_msg_id: 'aq' })).mid,
-      );
+      qMid = str(payload(await callTool(a, 'send', { to: 'B', text: qText, expects_reply: true, client_msg_id: 'aq' })).mid);
       const got = payload(await pending);
       assert.equal(got.status, 'delivered');
       assert.equal(got.mid, qMid);
       assert.equal(got.from, 'A');
       assert.equal(got.text, qText);
     } else {
-      qMid = str(
-        payload(await callTool(a, 'send', { to: 'B', text: qText, expects_reply: true, client_msg_id: 'aq' })).mid,
-      );
+      qMid = str(payload(await callTool(a, 'send', { to: 'B', text: qText, expects_reply: true, client_msg_id: 'aq' })).mid);
       const got = payload(await callTool(b, 'inbox', { wait_ms: 1000 }));
       assert.equal(got.status, 'delivered');
       assert.equal(got.mid, qMid);
@@ -165,23 +168,14 @@ async function runExchange(
     }
 
     const rMid = str(
-      payload(
-        await callTool(b, 'send', {
-          to: 'A',
-          text: rText,
-          expects_reply: false,
-          client_msg_id: 'br',
-          reply_to: qMid,
-        }),
-      ).mid,
+      payload(await callTool(b, 'send', { to: 'A', text: rText, expects_reply: false, client_msg_id: 'br', reply_to: qMid })).mid,
     );
-
     const gotR = payload(await callTool(a, 'inbox', { reply_to: qMid, wait_ms: 5000 }));
     assert.equal(gotR.status, 'delivered');
     assert.equal(gotR.mid, rMid);
     assert.equal(gotR.reply_to, qMid);
     assert.equal(gotR.text, rText);
-    return { qMid, rMid, room };
+    return { qMid, rMid, room, journalA, journalB };
   } finally {
     a.end();
     b.end();
@@ -224,27 +218,9 @@ test('D4a: author substitution, wrong addressee and wrong link are rejected', { 
   try {
     await initializeClient(a, 'd4a-a');
     await initializeClient(b, 'd4a-b');
-
-    const injected = await callTool(a, 'send', {
-      to: 'B',
-      text: 'x',
-      expects_reply: true,
-      client_msg_id: 'k',
-      from: 'B',
-    });
-    assert.equal(toolError(injected)?.code, -32602);
-
-    const self = await callTool(a, 'send', { to: 'A', text: 'x', expects_reply: true, client_msg_id: 'k' });
-    assert.equal(toolError(self)?.code, -32602);
-
-    const wrongLink = await callTool(b, 'send', {
-      to: 'A',
-      text: 'r',
-      expects_reply: false,
-      client_msg_id: 'br',
-      reply_to: 'm-foreign',
-    });
-    assert.equal(toolError(wrongLink)?.code, -32602);
+    assert.equal(toolError(await callTool(a, 'send', { to: 'B', text: 'x', expects_reply: true, client_msg_id: 'k', from: 'B' }))?.code, -32602);
+    assert.equal(toolError(await callTool(a, 'send', { to: 'A', text: 'x', expects_reply: true, client_msg_id: 'k' }))?.code, -32602);
+    assert.equal(toolError(await callTool(b, 'send', { to: 'A', text: 'r', expects_reply: false, client_msg_id: 'br', reply_to: 'm-foreign' }))?.code, -32602);
   } finally {
     a.end();
     b.end();
@@ -264,8 +240,7 @@ test('D4b: key conflict rejected, repeat idempotent, one file remains', { timeou
     const repeat = payload(await callTool(a, 'send', { to: 'B', text: 'q', expects_reply: true, client_msg_id: 'k' }));
     assert.equal(repeat.mid, first.mid);
     assert.equal(repeat.idempotent, true);
-    const conflict = await callTool(a, 'send', { to: 'B', text: 'other', expects_reply: true, client_msg_id: 'k' });
-    assert.equal(toolError(conflict)?.code, -32602);
+    assert.equal(toolError(await callTool(a, 'send', { to: 'B', text: 'other', expects_reply: true, client_msg_id: 'k' }))?.code, -32602);
     assert.equal(listMessages(room).length, 1);
   } finally {
     a.end();
@@ -274,7 +249,7 @@ test('D4b: key conflict rejected, repeat idempotent, one file remains', { timeou
   }
 });
 
-test('D4c: concurrent duplicate from two processes yields one file and one mid', { timeout: 20000 }, async () => {
+test('D4c: concurrent duplicate (same key) from two processes yields one file and one mid', { timeout: 20000 }, async () => {
   const base = tmpDir('conclave-d4c-');
   const room = path.join(base, 'room');
   const rid = runId('d4c');
@@ -286,6 +261,30 @@ test('D4c: concurrent duplicate from two processes yields one file and one mid',
     const args = { to: 'B', text: 'same', expects_reply: true, client_msg_id: 'dup' };
     const [r1, r2] = await Promise.all([callTool(a1, 'send', args), callTool(a2, 'send', args)]);
     assert.equal(str(payload(r1).mid), str(payload(r2).mid));
+    assert.equal(listMessages(room).length, 1);
+  } finally {
+    a1.end();
+    a2.end();
+    await Promise.all([a1.waitExit(), a2.waitExit()]);
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('D4f (R5): concurrent DIFFERENT questions from one profile publish at most one', { timeout: 20000 }, async () => {
+  const base = tmpDir('conclave-d4f-');
+  const room = path.join(base, 'room');
+  const rid = runId('d4f');
+  const a1 = start('A', rid, room, path.join(base, 'j1'));
+  const a2 = start('A', rid, room, path.join(base, 'j2'));
+  try {
+    await initializeClient(a1, 'd4f-1');
+    await initializeClient(a2, 'd4f-2');
+    const [r1, r2] = await Promise.all([
+      callTool(a1, 'send', { to: 'B', text: 'q-one', expects_reply: true, client_msg_id: 'k1' }),
+      callTool(a2, 'send', { to: 'B', text: 'q-two', expects_reply: true, client_msg_id: 'k2' }),
+    ]);
+    const errors = [r1, r2].filter((r) => toolError(r) !== undefined);
+    assert.equal(errors.length, 1, 'exactly one concurrent question must be rejected');
     assert.equal(listMessages(room).length, 1);
   } finally {
     a1.end();
@@ -318,34 +317,38 @@ test('D4d: two run_ids sharing one room do not cross', { timeout: 20000 }, async
   }
 });
 
-test('D4e: final verification passes for a real exchange and fails on tamper', { timeout: 30000 }, async () => {
+test('D4e: evidence-based verification passes for a real exchange and fails on tamper', { timeout: 30000 }, async () => {
   const base = tmpDir('conclave-d4e-');
   try {
     const rid = runId('d4e');
-    const { qMid, rMid, room } = await runExchange(base, rid, false);
-    // Recover the two session ids from the stored messages.
+    const since = new Date(Date.now() - 60_000).toISOString();
+    const { qMid, rMid, room, journalA, journalB } = await runExchange(base, rid, false);
     const stored = listMessages(room);
     const q = stored.find((m) => m.mid === qMid);
     const r = stored.find((m) => m.mid === rMid);
     assert.ok(q !== undefined && r !== undefined);
-    const exp = {
+
+    const aStdout = JSON.stringify({ question_mid: qMid, answer_mid: rMid, label_a: A_LABEL, label_b: B_LABEL });
+    const expectations = {
       runId: rid,
       aSessionId: q?.session_id ?? '',
       bSessionId: r?.session_id ?? '',
-      aLabel: 'LBL-A',
-      bLabel: 'LBL-B',
+      aLabelSha256: sha256Hex(A_LABEL),
+      bLabelSha256: sha256Hex(B_LABEL),
+      since,
+      aExitCode: 0,
+      bExitCode: 0,
+      aFinalResult: parseFinalResult(aStdout),
       questionMid: qMid,
       answerMid: rMid,
-      aFinalText: `question_mid=${qMid} answer_mid=${rMid} label_a=LBL-A label_b=LBL-B`,
     };
-    assert.equal(verifyDialogue(room, exp).ok, true);
+    assert.equal(verifyDialogueExchange({ roomDir: room, journalA, journalB, expectations }).status, 'PASS');
 
-    // Tamper the stored answer directly (bypassing the no-overwrite publish):
-    // its text hash no longer matches, so the record is rejected.
+    // Tamper the stored answer: its text hash no longer matches.
     const answerFile = path.join(room, `${rMid}.json`);
     const original = JSON.parse(readFileSync(answerFile, 'utf8')) as Record<string, unknown>;
     writeFileSync(answerFile, JSON.stringify({ ...original, text: 'rewritten' }));
-    assert.equal(verifyDialogue(room, exp).ok, false);
+    assert.equal(verifyDialogueExchange({ roomDir: room, journalA, journalB, expectations }).status, 'FAIL');
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
@@ -382,8 +385,7 @@ test('D5b: EOF during a long wait releases the process cleanly', { timeout: 2000
   void callTool(b, 'inbox', { wait_ms: 30000 });
   await delay(150);
   b.end();
-  const code = await b.waitExit();
-  assert.equal(code, 0);
+  assert.equal(await b.waitExit(), 0);
   rmSync(base, { recursive: true, force: true });
 });
 
@@ -411,8 +413,7 @@ test('D5d: stdout carries protocol only', { timeout: 20000 }, async () => {
     await callTool(a, 'brief', {});
     assert.ok(a.stdoutLines.length >= 3);
     for (const line of a.stdoutLines) {
-      const parsed = JSON.parse(line) as { jsonrpc: string };
-      assert.equal(parsed.jsonrpc, '2.0');
+      assert.equal((JSON.parse(line) as { jsonrpc: string }).jsonrpc, '2.0');
     }
   } finally {
     a.end();

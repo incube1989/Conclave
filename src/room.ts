@@ -15,10 +15,12 @@
  * - readers only ever observe fully written files: the final name appears
  *   only through the atomic link, never partially.
  *
- * On a filesystem without hard links (some FAT volumes) publish falls back to
- * an exclusive create (`open` with `wx`), which still refuses overwrites but
- * has a weaker (non-atomic) visibility guarantee. macOS/APFS and Windows NTFS
- * support hard links.
+ * On a filesystem without hard links publish falls back to a temp-file +
+ * atomic `rename`, so a partially written file is never visible either.
+ *
+ * A separate per-(run, kind) SLOT file (`.claims/<run>-<question|answer>`) is
+ * created with an exclusive open. It makes "at most one question and one
+ * answer per run" atomic across processes (see `claimSlot`).
  */
 import { randomBytes } from 'node:crypto';
 import {
@@ -30,6 +32,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -41,6 +44,11 @@ import type { Profile } from './probe.js';
 export const ROOM_FILE_SUFFIX = '.json';
 /** Prefix for in-flight temp files (never listed as messages). */
 export const ROOM_TEMP_PREFIX = '.tmp-';
+/** Directory holding per-run slot claims (ignored by listMessages). */
+export const ROOM_CLAIMS_DIR = '.claims';
+
+/** The two message kinds of the diagnostic dialogue. */
+export type SlotKind = 'question' | 'answer';
 
 /** One message as stored in the room (synthetic, stand-only). */
 export interface RoomMessage {
@@ -74,6 +82,11 @@ export interface RoomMessageInput {
 export type PublishOutcome =
   | { readonly status: 'published' }
   | { readonly status: 'exists'; readonly existing: RoomMessage };
+
+export interface PublishOptions {
+  /** Force the no-hard-link path (tests / filesystems without hard links). */
+  readonly forceNoHardLink?: boolean;
+}
 
 /** Deterministic message id: repeat of the same request yields the same mid. */
 export function deriveMid(runId: string, from: Profile, clientMsgId: string): string {
@@ -250,6 +263,68 @@ export function listMessages(roomDir: string): RoomMessage[] {
   return out;
 }
 
+export interface SlotClaim {
+  /** True when this call created the slot. */
+  readonly ok: boolean;
+  /** Mid stored in an existing slot (null if unreadable/empty). */
+  readonly ownerMid: string | null;
+}
+
+export function slotFilePath(roomDir: string, runId: string, kind: SlotKind): string {
+  return path.join(roomDir, ROOM_CLAIMS_DIR, `${runId}-${kind}`);
+}
+
+function readSlotMid(file: string): string | null {
+  try {
+    const raw = readFileSync(file, 'utf8').trim();
+    return raw === '' ? null : raw;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Atomically claim the one question / one answer slot for a run.
+ *
+ * The slot file is created with an exclusive open (`wx`): the first process
+ * wins, every other process gets EEXIST. This makes "at most one question and
+ * one answer per run" hold even across concurrent processes, without a DB.
+ */
+export function claimSlot(roomDir: string, runId: string, kind: SlotKind, mid: string): SlotClaim {
+  const file = slotFilePath(roomDir, runId, kind);
+  mkdirSync(path.dirname(file), { recursive: true });
+  let fd: number;
+  try {
+    fd = openSync(file, 'wx');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      return { ok: false, ownerMid: readSlotMid(file) };
+    }
+    throw error;
+  }
+  try {
+    writeFileSync(fd, mid, 'utf8');
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  return { ok: true, ownerMid: mid };
+}
+
+function writeTempFile(tmpPath: string, data: string): void {
+  const fd = openSync(tmpPath, 'wx');
+  try {
+    writeFileSync(fd, data, 'utf8');
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function tempPath(roomDir: string): string {
+  return path.join(roomDir, `${ROOM_TEMP_PREFIX}${process.pid}-${randomBytes(8).toString('hex')}`);
+}
+
 /**
  * Publish a message atomically and without overwrite.
  *
@@ -259,23 +334,21 @@ export function listMessages(roomDir: string): RoomMessage[] {
  *
  * Any other filesystem error is rethrown.
  */
-export function publishMessage(roomDir: string, msg: RoomMessage): PublishOutcome {
+export function publishMessage(
+  roomDir: string,
+  msg: RoomMessage,
+  opts: PublishOptions = {},
+): PublishOutcome {
   mkdirSync(roomDir, { recursive: true });
   const finalPath = path.join(roomDir, messageFileName(msg.mid));
   const data = serializeMessage(msg);
-  const tmpPath = path.join(
-    roomDir,
-    `${ROOM_TEMP_PREFIX}${process.pid}-${randomBytes(8).toString('hex')}`,
-  );
 
-  const fd = openSync(tmpPath, 'wx');
-  try {
-    writeFileSync(fd, data, 'utf8');
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
+  if (opts.forceNoHardLink === true) {
+    return publishViaRename(roomDir, finalPath, data);
   }
 
+  const tmpPath = tempPath(roomDir);
+  writeTempFile(tmpPath, data);
   try {
     linkSync(tmpPath, finalPath);
     return { status: 'published' };
@@ -289,7 +362,7 @@ export function publishMessage(roomDir: string, msg: RoomMessage): PublishOutcom
       throw error;
     }
     if (code === 'EPERM' || code === 'EOPNOTSUPP' || code === 'ENOSYS' || code === 'ENOTSUP') {
-      return publishWithoutHardLink(finalPath, data);
+      return publishViaRename(roomDir, finalPath, data);
     }
     throw error;
   } finally {
@@ -298,27 +371,25 @@ export function publishMessage(roomDir: string, msg: RoomMessage): PublishOutcom
 }
 
 /**
- * Fallback for filesystems without hard links: exclusive create refuses
- * overwrites but cannot guarantee atomic visibility of the full content.
+ * Fallback for filesystems without hard links: write the full content to a
+ * temp file, then `rename` it into place. Rename is atomic, so readers never
+ * observe a partially written file. For a given mid the content is
+ * deterministic, so a concurrent overwrite is content-identical.
  */
-function publishWithoutHardLink(finalPath: string, data: string): PublishOutcome {
-  let fd: number;
-  try {
-    fd = openSync(finalPath, 'wx');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-      const existing = readMessageFile(finalPath);
-      if (existing !== null) {
-        return { status: 'exists', existing };
-      }
+function publishViaRename(roomDir: string, finalPath: string, data: string): PublishOutcome {
+  if (existsSync(finalPath)) {
+    const existing = readMessageFile(finalPath);
+    if (existing !== null) {
+      return { status: 'exists', existing };
     }
-    throw error;
   }
+  const tmpPath = tempPath(roomDir);
+  writeTempFile(tmpPath, data);
   try {
-    writeFileSync(fd, data, 'utf8');
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
+    renameSync(tmpPath, finalPath);
+  } catch (error) {
+    rmSync(tmpPath, { force: true });
+    throw error;
   }
   return { status: 'published' };
 }

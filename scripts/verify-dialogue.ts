@@ -1,27 +1,33 @@
 /**
  * ARCH-003.2 · local dialogue verification helper.
  *
- * Compare one run's shared room with a local expectations file and report
- * whether the exchange is a single question + linked answer with independent
- * sessions and the expected labels.
+ * Verify ONE run from independent evidence: the shared room, the two process
+ * journals, A's final structured result (as hashes) and the exit codes.
  *
  * Usage:
- *   node dist/scripts/verify-dialogue.js --room <dir> --report <expectations.json>
+ *   node dist/scripts/verify-dialogue.js \
+ *     --room <roomDir> --journal-a <dir> --journal-b <dir> --report <evidence.json>
  *
- * Exit code 0 on match, 1 on mismatch, 2 on bad usage.
- * Prints only obfuscated fields (no raw text, no secrets).
+ * Exit codes: 0 PASS, 1 FAIL, 3 INCONCLUSIVE, 2 usage error.
+ * Prints only obfuscated fields (no raw text, no labels, no secrets).
  */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { parseExpectations, verifyDialogue } from '../src/dialogue-verify.js';
+import {
+  parseExpectations,
+  verifyDialogueExchange,
+  type DialogueEvidence,
+} from '../src/dialogue-verify.js';
 import { projectRoot } from '../src/probe.js';
 
 interface ParsedArgs {
   room?: string;
+  journalA?: string;
+  journalB?: string;
   report?: string;
 }
 
-const VALUE_FLAGS = ['--room', '--report'] as const;
+const VALUE_FLAGS = ['--room', '--journal-a', '--journal-b', '--report'] as const;
 
 function parseArgs(argv: readonly string[]): ParsedArgs {
   const args: ParsedArgs = {};
@@ -34,10 +40,16 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
       }
       i += 1;
       if (flag === '--room') args.room = value;
+      else if (flag === '--journal-a') args.journalA = value;
+      else if (flag === '--journal-b') args.journalB = value;
       else args.report = value;
     }
   }
   return args;
+}
+
+function resolve(root: string, value: string): string {
+  return path.isAbsolute(value) ? value : path.resolve(root, value);
 }
 
 function main(): void {
@@ -50,44 +62,54 @@ function main(): void {
     return;
   }
 
-  if (args.room === undefined || args.report === undefined) {
+  if (
+    args.room === undefined ||
+    args.journalA === undefined ||
+    args.journalB === undefined ||
+    args.report === undefined
+  ) {
     process.stderr.write(
-      'usage: verify-dialogue --room <dir> --report <expectations.json>\n',
+      'usage: verify-dialogue --room <dir> --journal-a <dir> --journal-b <dir> --report <evidence.json>\n',
     );
     process.exit(2);
     return;
   }
 
   const root = projectRoot();
-  const roomDir = path.isAbsolute(args.room) ? args.room : path.resolve(root, args.room);
-  const reportPath = path.isAbsolute(args.report) ? args.report : path.resolve(root, args.report);
-
-  let expectations;
-  try {
-    const raw = readFileSync(reportPath, 'utf8');
-    expectations = parseExpectations(JSON.parse(raw));
-  } catch (error) {
-    process.stderr.write(`verify-dialogue: cannot read expectations: ${(error as Error).message}\n`);
-    process.exit(2);
-    return;
-  }
+  const expectations = ((): ReturnType<typeof parseExpectations> => {
+    try {
+      return parseExpectations(JSON.parse(readFileSync(resolve(root, args.report as string), 'utf8')));
+    } catch (error) {
+      process.stderr.write(
+        `verify-dialogue: cannot read evidence: ${(error as Error).message}\n`,
+      );
+      process.exit(2);
+      return null;
+    }
+  })();
   if (expectations === null) {
-    process.stderr.write('verify-dialogue: expectations file is missing required fields\n');
+    process.stderr.write('verify-dialogue: evidence file is missing required fields\n');
     process.exit(2);
     return;
   }
 
-  const result = verifyDialogue(roomDir, expectations);
+  const evidence: DialogueEvidence = {
+    roomDir: resolve(root, args.room),
+    journalA: resolve(root, args.journalA),
+    journalB: resolve(root, args.journalB),
+    expectations,
+  };
+  const result = verifyDialogueExchange(evidence);
   process.stdout.write(
     JSON.stringify({
-      dir: roomDir,
-      run_id: expectations.runId,
+      status: result.status,
       ok: result.ok,
       reasons: result.reasons,
+      inconclusive: result.inconclusive,
       observed: result.observed,
     }) + '\n',
   );
-  process.exit(result.ok ? 0 : 1);
+  process.exit(result.status === 'PASS' ? 0 : result.status === 'FAIL' ? 1 : 3);
 }
 
 main();
