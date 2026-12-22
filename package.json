@@ -14,7 +14,10 @@
     "pretest": "npm run build",
     "test": "node --test \"dist/test/**/*.test.js\"",
     "probe": "node dist/src/probe.js",
-    "verify": "node dist/scripts/verify.js"
+    "dialogue": "node dist/src/dialogue.js",
+    "verify": "node dist/scripts/verify.js",
+    "stand": "node dist/scripts/dialogue-stand.js",
+    "verify-dialogue": "node dist/scripts/verify-dialogue.js"
   },
   "devDependencies": {
     "typescript": "^5",

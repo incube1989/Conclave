@@ -12,9 +12,9 @@
 
 **Integration Spike.** Продуктовая реализация не начата. Диагностические эксперименты (POC-01…09) и приёмочные тесты (TC-01…18) — `NOT RUN`. Текущий статус и следующий шаг — в [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md).
 
-Текущая задача — [ARCH-003.2 · Диалог двух агентов](Tasks/ARCH-003.2_TWO_AGENT_DIALOGUE.md).
+Текущая задача — [ARCH-003.2 · Диалог двух агентов](Tasks/ARCH-003.2_TWO_AGENT_DIALOGUE.md): `READY_FOR_LIVE_CHECK`, локальные проверки D1–D5 — `PASS`, живой прогон D6 — `NOT RUN` (выполняет владелец).
 
-Первый исполняемый срез — [`Tasks/Archive/ARCH-003.1_SOURCECRAFT_MCP_PROBE.md`](Tasks/Archive/ARCH-003.1_SOURCECRAFT_MCP_PROBE.md): доказать, что отдельный запуск SourceCraft OpenCode через `src do` способен вызвать внешний MCP-инструмент `brief`.
+Первый принятый срез — [`Tasks/Archive/ARCH-003.1_SOURCECRAFT_MCP_PROBE.md`](Tasks/Archive/ARCH-003.1_SOURCECRAFT_MCP_PROBE.md): доказать, что отдельный запуск SourceCraft OpenCode через `src do` способен вызвать внешний MCP-инструмент `brief` (S6 — `PASS`).
 
 ## Целевой стек (предложение к согласованию)
 
@@ -79,6 +79,46 @@ rm -rf /Users/ivanpresnov/Projects/Conclave/.conclave-local/s6-experiment
 - Журнал: `.conclave-local/s6-experiment/journal/` (S6), `.conclave-local/manual/` (ручные), `.conclave-local/test/` (тесты) — все игнорируются Git. Сырой `nonce` не пишется — только SHA-256.
 - Проверка S6 отклоняет чужой `session_id`, изменённый `nonce`, запись с другим профилем (`profile_mismatch`) и запись старше метки старта (`stale_record`).
 - Windows: команды переносимы (Node-скрипты, без `rm`/shell-глоба). Статус Windows — `NOT RUN`.
+
+## ARCH-003.2 · Диалог двух агентов (stdio)
+
+Диагностический срез: тот же stdio MCP-сервер (имя `conclave`), но в режиме диалога с **тремя** инструментами — `brief`, `send`, `inbox`. Два независимых процесса A (Developer) и B (Architect) обмениваются одним адресным вопросом и связанным ответом в общей комнате `lab/general`. Транспорт — общая папка (по одному неизменяемому файлу на сообщение, атомарная публикация через temp + hard-link); это временный транспорт стенда, не продуктовая БД. Сервер никогда не запускает агентов.
+
+| Инструмент | Контракт |
+|---|---|
+| `brief({})` | Свои pid, role, session_id, run_id, workspace, channel, участники и короткая инструкция |
+| `send({to,text,expects_reply,client_msg_id,reply_to?})` | A → B (`expects_reply=true`, без `reply_to`); B → A (`expects_reply=false`, `reply_to`=mid вопроса). Возврат mid; повтор того же `client_msg_id` идемпотентен, конфликт содержимого отклонён |
+| `inbox({reply_to?,wait_ms})` | Одна адресованная запись текущего прогона или явный timeout; чтение повторяемое, без удаления; `wait_ms` 0…45000 |
+
+Отклоняются: неизвестные поля, подмена профиля, неверный адресат/направление, пустой или слишком длинный текст, чужой либо отсутствующий mid ответа, повторный вопрос/ответ, конфликт ключа.
+
+Проверки D1–D5 (без LLM, реальные дочерние stdio-процессы):
+
+```sh
+npm run typecheck && npm run build && npm test   # 49/49 PASS (S1–S5 + D1–D5 + CLI)
+```
+
+Живой прогон D6 (только владелец; расходует квоту на **два** запуска `src do`). Стенд создаёт `.conclave-local/003.2/<run_id>/` (cwd A и B, общая комната, раздельные журналы). По умолчанию поставщик **не** запускается — требуется явный `--live`:
+
+```sh
+# 1) Подготовка без LLM: каталоги, конфиги, задачи + preflight собственного сервера
+node dist/scripts/dialogue-stand.js --prepare
+# печатает run_id и точные команды; поставщик не запускается
+
+# 2) Живой запуск пары (явный --live; два запуска, общий предел 120 c)
+node dist/scripts/dialogue-stand.js --live --run-id <run_id> [--src /path/to/src]
+
+# 3) Локальная сверка обмена (структура, session_id, метки, хеши, время)
+node dist/scripts/verify-dialogue.js --room <room> --report <expectations.json>
+
+# 4) Очистка только выбранного прогона
+node dist/scripts/dialogue-stand.js --clean --run-id <run_id>
+```
+
+- Режим диалога выбирается явным запуском `dist/src/dialogue.js` (шаблон — [`examples/sourcecraft-mcp-dialogue.example.json`](examples/sourcecraft-mcp-dialogue.example.json)); прежний режим ARCH-003.1 (`dist/src/probe.js`, один `brief`) сохранён без изменений.
+- `run_id`, `room_dir`, `journal_dir`, `profile` задаются при запуске сервера (env). Модель не задаёт автора, роль, `run_id`, `session_id` или `mid`.
+- В журнале — только технические события, идентификаторы, длительности и хеши. Синтетический текст хранится только в локальной комнате на время проверки. `.conclave-local/` игнорируется Git.
+- Статус D6 — `NOT RUN` (живой прогон выполняет владелец); Windows — `NOT RUN`.
 
 ## Документация
 
