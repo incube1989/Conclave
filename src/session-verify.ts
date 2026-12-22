@@ -45,18 +45,24 @@ export interface A2FinalResult {
 }
 
 /**
- * Classification of A2's stdout. `ok` carries the single tagged result;
- * `error` is an explicit final error (MCP_UNAVAILABLE / TIMEOUT) and excludes
- * PASS; `ambiguous` is several distinct results; `missing` is none.
+ * Classification of A2's stdout. `ok` carries the single CONFIRMED tagged
+ * result; `error` is an explicit final error (MCP_UNAVAILABLE / TIMEOUT) and
+ * excludes PASS; `ambiguous` is several distinct results; `unknown` is a tagged
+ * result that appeared ONLY inside an unconfirmed tool/reasoning event;
+ * `missing` is none.
  */
 export type A2FinalClass =
   | { readonly kind: 'ok'; readonly result: A2FinalResult }
   | { readonly kind: 'error'; readonly markers: readonly string[] }
   | { readonly kind: 'ambiguous'; readonly reason: string }
+  | { readonly kind: 'unknown'; readonly reason: string }
   | { readonly kind: 'missing' };
 
 /** The explicit marker a model answer must carry to be recognised (R3). */
 export const FINAL_MARKER = 'conclave_final';
+
+/** Fixed text substituted for a conclusion that carried a control label (R4.1). */
+export const REDACTED_CONCLUSION = '[redacted: control label removed before storage]';
 
 export interface ResumeExpectations {
   readonly runId: string;
@@ -80,6 +86,11 @@ export interface ResumeExpectations {
   readonly budgetExceeded?: boolean;
   readonly questionMid?: string;
   readonly answerMid?: string;
+  /**
+   * Set by the stand when the persisted conclusion carried a control label and
+   * was REDACTED before storage (R4.1). The raw label is never written.
+   */
+  readonly a2ConclusionLabelLeak?: boolean;
   /**
    * Set by the stand when the scenario did not run to completion (unknown
    * stream id, no signal, budget). Such a run is INCONCLUSIVE, never PASS.
@@ -180,42 +191,115 @@ function parseTaggedResult(obj: Record<string, unknown>): A2FinalResult | null {
   return null;
 }
 
-/** Recursively collect tagged results (handles a nested JSON result, R3). */
-function collectTagged(value: unknown, depth: number, acc: A2FinalResult[]): void {
-  if (depth > 4) {
-    return;
+/**
+ * A `type` token that marks a tool or reasoning event. Such events are NEVER a
+ * source of the final answer (R3.1). This is a GENERIC marker (tool/reason/
+ * think), deliberately NOT a guess at the concrete OpenCode schema.
+ */
+const NON_ANSWER_TYPE_RE = /(tool|reason|think)/i;
+/** Text-like fields that may carry a JSON-encoded tagged result (R3.1). */
+const TEXT_FIELD_KEYS = ['text', 'output', 'content', 'result', 'message', 'data'] as const;
+
+function tryParseJson(value: string): unknown {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return null;
+  }
+}
+
+/** Bounded recursive search for a tagged result anywhere in a value. */
+function containsTagged(value: unknown, depth = 0): boolean {
+  if (depth > 5) {
+    return false;
   }
   if (Array.isArray(value)) {
-    for (const item of value) {
-      collectTagged(item, depth + 1, acc);
-    }
-    return;
+    return value.some((item) => containsTagged(item, depth + 1));
   }
   if (typeof value === 'object' && value !== null) {
     const obj = value as Record<string, unknown>;
-    const tagged = parseTaggedResult(obj);
-    if (tagged !== null) {
-      acc.push(tagged);
+    if (parseTaggedResult(obj) !== null) {
+      return true;
     }
-    for (const child of Object.values(obj)) {
-      collectTagged(child, depth + 1, acc);
+    return Object.values(obj).some((child) => containsTagged(child, depth + 1));
+  }
+  if (typeof value === 'string') {
+    const inner = tryParseJson(value);
+    return inner !== null && containsTagged(inner, depth + 1);
+  }
+  return false;
+}
+
+interface LineCandidates {
+  readonly candidates: readonly A2FinalResult[];
+  /** A tagged result was present but only where it cannot be confirmed. */
+  readonly unconfirmed: boolean;
+}
+
+/**
+ * Extract final-answer candidates from ONE parsed line. Only two forms are
+ * confirmed:
+ *   - the top-level object is itself tagged (`conclave_final:true` + fields); or
+ *   - a top-level object whose `type` is NOT a tool/reasoning event carries the
+ *     tagged result as a JSON STRING inside a text-like field.
+ * A tagged result buried anywhere else (e.g. inside a `tool_result`/reasoning
+ * event, or under an unrecognised event) is NOT confirmed.
+ */
+function extractLineCandidates(parsed: unknown): LineCandidates {
+  if (typeof parsed === 'string') {
+    const inner = tryParseJson(parsed);
+    const tagged = isRecord(inner) ? parseTaggedResult(inner) : null;
+    return { candidates: tagged !== null ? [tagged] : [], unconfirmed: false };
+  }
+  if (!isRecord(parsed)) {
+    return { candidates: [], unconfirmed: false };
+  }
+  const type = parsed['type'];
+  if (typeof type === 'string' && NON_ANSWER_TYPE_RE.test(type)) {
+    // Tool / reasoning event: never a source; note a tagged result hidden inside.
+    return { candidates: [], unconfirmed: containsTagged(parsed) };
+  }
+  const candidates: A2FinalResult[] = [];
+  const direct = parseTaggedResult(parsed);
+  if (direct !== null) {
+    candidates.push(direct);
+  }
+  for (const key of TEXT_FIELD_KEYS) {
+    const value = parsed[key];
+    if (typeof value === 'string') {
+      const inner = tryParseJson(value);
+      if (isRecord(inner)) {
+        const tagged = parseTaggedResult(inner);
+        if (tagged !== null) {
+          candidates.push(tagged);
+        }
+      }
     }
   }
+  if (candidates.length > 0) {
+    return { candidates, unconfirmed: false };
+  }
+  // No confirmed candidate at the top level: a tagged result nested deeper under
+  // an event envelope cannot be confirmed => unconfirmed (INCONCLUSIVE).
+  return { candidates: [], unconfirmed: containsTagged(parsed) };
 }
 
 /**
  * Classify A2's stdout:
  * - an explicit error marker (MCP_UNAVAILABLE/TIMEOUT) anywhere => `error`
  *   (this excludes PASS even if a tagged result is also present);
- * - exactly one distinct TAGGED result (`conclave_final:true`) => `ok`;
- * - several distinct tagged results => `ambiguous`;
+ * - exactly one distinct CONFIRMED tagged result => `ok`;
+ * - several distinct confirmed results => `ambiguous`;
+ * - a tagged result only inside an unconfirmed tool/reasoning event => `unknown`;
  * - none => `missing`.
- * Untagged JSON (reasoning or tool output) is never accepted as the answer.
+ * The marker alone is never trusted: the result must appear in a confirmed form,
+ * and tool/reasoning events are excluded as sources.
  */
 export function classifyA2Result(stdout: string): A2FinalClass {
   const results: A2FinalResult[] = [];
   const seen = new Set<string>();
   const markers = new Set<string>();
+  let unconfirmed = false;
   for (const raw of stdout.split(/\r?\n/)) {
     const line = raw.trim();
     if (line === '') {
@@ -226,7 +310,7 @@ export function classifyA2Result(stdout: string): A2FinalClass {
       markers.add(marker[1] as string);
       continue;
     }
-    if (line[0] !== '{' && line[0] !== '[') {
+    if (line[0] !== '{' && line[0] !== '[' && line[0] !== '"') {
       continue;
     }
     let parsed: unknown;
@@ -235,9 +319,9 @@ export function classifyA2Result(stdout: string): A2FinalClass {
     } catch {
       continue;
     }
-    const found: A2FinalResult[] = [];
-    collectTagged(parsed, 0, found);
-    for (const result of found) {
+    const extracted = extractLineCandidates(parsed);
+    unconfirmed = unconfirmed || extracted.unconfirmed;
+    for (const result of extracted.candidates) {
       const key = JSON.stringify(result);
       if (!seen.has(key)) {
         seen.add(key);
@@ -253,6 +337,12 @@ export function classifyA2Result(stdout: string): A2FinalClass {
   }
   if (results.length > 1) {
     return { kind: 'ambiguous', reason: 'multiple distinct structured results' };
+  }
+  if (unconfirmed) {
+    return {
+      kind: 'unknown',
+      reason: 'a tagged result appeared only inside an unconfirmed tool/reasoning event',
+    };
   }
   return { kind: 'missing' };
 }
@@ -513,6 +603,13 @@ function parseA2FinalClass(value: unknown): A2FinalClass | undefined {
     }
     return { kind: 'ambiguous', reason };
   }
+  if (kind === 'unknown') {
+    const reason = value['reason'];
+    if (typeof reason !== 'string') {
+      return undefined;
+    }
+    return { kind: 'unknown', reason };
+  }
   return undefined;
 }
 
@@ -565,6 +662,7 @@ export function parseResumeExpectations(value: unknown): ResumeExpectations | nu
     budgetExceeded?: boolean;
     questionMid?: string;
     answerMid?: string;
+    a2ConclusionLabelLeak?: boolean;
     aborted?: string;
   } = {
     runId,
@@ -613,6 +711,9 @@ export function parseResumeExpectations(value: unknown): ResumeExpectations | nu
   const answerMid = optionalString(value['answerMid']);
   if (answerMid !== undefined) {
     result.answerMid = answerMid;
+  }
+  if (typeof value['a2ConclusionLabelLeak'] === 'boolean') {
+    result.a2ConclusionLabelLeak = value['a2ConclusionLabelLeak'];
   }
   const aborted = optionalString(value['aborted']);
   if (aborted !== undefined) {
@@ -943,15 +1044,22 @@ export function verifySessionResume(evidence: ResumeEvidence): ResumeVerifyResul
     }
   }
 
-  // --- A2 final structured result (tagged only) ---
+  // --- A2 final structured result (confirmed, tagged only) ---
   const fr = exp.a2FinalResult;
   if (fr === undefined || fr === null || fr.kind === 'missing') {
     inconclusive.push('A2 final structured result could not be extracted');
   } else if (fr.kind === 'error') {
     reasons.push(`A2 reported an explicit final error: ${fr.markers.join(',')}`);
+  } else if (fr.kind === 'unknown') {
+    inconclusive.push(`A2 final result is unconfirmed: ${fr.reason}`);
   } else if (fr.kind === 'ambiguous') {
     inconclusive.push(`A2 final result is ambiguous: ${fr.reason}`);
   } else {
+    // R4.1: a control label detected in the conclusion is a violation. The raw
+    // label is never persisted — the stand redacts it and stores only this flag.
+    if (exp.a2ConclusionLabelLeak === true) {
+      reasons.push('A2 conclusion leaked a control label (redacted before storage)');
+    }
     if (question !== undefined && fr.result.questionMid !== question.mid) {
       reasons.push('A2 final result question_mid mismatch');
     }
@@ -1020,4 +1128,14 @@ export function verifySessionResume(evidence: ResumeEvidence): ResumeVerifyResul
 /** Hash an external identifier for storage in evidence (R4). */
 export function hashIdentifier(value: string): string {
   return shaOrEmpty(value);
+}
+
+/** True when a control label (by its SHA-256) appears as a token of `text`. */
+export function textContainsLabel(text: string, labelSha256: string): boolean {
+  return textHasHash(text, labelSha256);
+}
+
+/** True when `conclusion` carries any of the given control labels (R4.1). */
+export function conclusionLeaksLabel(conclusion: string, labelHashes: readonly string[]): boolean {
+  return labelHashes.some((hash) => textHasHash(conclusion, hash));
 }

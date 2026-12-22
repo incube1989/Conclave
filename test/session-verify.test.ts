@@ -169,21 +169,27 @@ function okResult(overrides: Partial<{ questionMid: string; answerMid: string; l
 // ---------------------------------------------------------------------------
 // Tagged A2 result classifier and stream-id reader (R3)
 // ---------------------------------------------------------------------------
-test('classifyA2Result (R3): only a tagged answer is accepted; nested JSON works', () => {
+test('classifyA2Result (R3/R3.1): only a CONFIRMED tagged answer is accepted', () => {
   const good = JSON.stringify({ conclave_final: true, question_mid: 'm1', answer_mid: 'm2', label1: L1, label2: L2, label3: L3, conclusion: 'ok' });
+  // Direct top-level tagged object.
   assert.equal(classifyA2Result(good).kind, 'ok');
+  // A bare JSON STRING line carrying the tagged object.
+  assert.equal(classifyA2Result(JSON.stringify(good)).kind, 'ok');
+  // Tagged JSON string inside a text field of a NON-tool event.
+  assert.equal(classifyA2Result(JSON.stringify({ type: 'message', text: good })).kind, 'ok');
   // Untagged JSON (same fields, no marker) is never accepted.
   const untagged = JSON.stringify({ question_mid: 'm1', answer_mid: 'm2', label1: L1, label2: L2, label3: L3, conclusion: 'x' });
   assert.equal(classifyA2Result(untagged).kind, 'missing');
-  // Tool-output-like JSON without the marker is ignored.
   assert.equal(classifyA2Result(JSON.stringify({ status: 'delivered', mid: 'm1', text: 'q' })).kind, 'missing');
-  // Nested final result inside an envelope object is found.
-  const nested = JSON.stringify({ type: 'envelope', result: JSON.parse(good) as unknown });
-  assert.equal(classifyA2Result(nested).kind, 'ok');
+  // R3.1: a tagged result ONLY inside a tool/reasoning event is NOT confirmed.
+  assert.equal(classifyA2Result(JSON.stringify({ type: 'tool_result', output: JSON.parse(good) as unknown })).kind, 'unknown');
+  assert.equal(classifyA2Result(JSON.stringify({ type: 'reasoning', text: good })).kind, 'unknown');
+  // R3.1: an unrecognised event carrying a nested tagged result is unconfirmed.
+  assert.equal(classifyA2Result(JSON.stringify({ type: 'mystery_event', payload: JSON.parse(good) as unknown })).kind, 'unknown');
   // Error markers exclude PASS.
   assert.equal(classifyA2Result('MCP_UNAVAILABLE').kind, 'error');
   assert.equal(classifyA2Result(`${good}\nTIMEOUT`).kind, 'error');
-  // Two distinct tagged results are ambiguous.
+  // Two distinct confirmed results are ambiguous.
   const two = `${good}\n${JSON.stringify({ conclave_final: true, question_mid: 'm9', answer_mid: 'm8', label1: L1, label2: L2, label3: L3, conclusion: 'y' })}`;
   assert.equal(classifyA2Result(two).kind, 'ambiguous');
   const parsed = parseA2FinalResult(good);
@@ -426,6 +432,23 @@ test('verify (T4): wrong reply_to, explicit error after JSON, contradiction, mis
     assert.ok(noInbox.reasons.some((r) => r.includes('journal A inbox (answer): no journal evidence')));
   } finally {
     rmSync(base2, { recursive: true, force: true });
+  }
+});
+
+test('verify (R3.1/R4.1): unconfirmed result is INCONCLUSIVE; leaked conclusion flag is FAIL', () => {
+  const base = tmpDir('conclave-resume-r31-');
+  try {
+    const seed = seedExchange(base, 'run-r31');
+    const unknown = verifySessionResume(
+      evidenceFor(seed, 'run-r31', { a2FinalResult: { kind: 'unknown', reason: 'tool event only' } }),
+    );
+    assert.equal(unknown.status, 'INCONCLUSIVE');
+    assert.ok(unknown.inconclusive.some((r) => r.includes('unconfirmed')));
+    const leakFlag = verifySessionResume(evidenceFor(seed, 'run-r31', { a2ConclusionLabelLeak: true }));
+    assert.equal(leakFlag.status, 'FAIL');
+    assert.ok(leakFlag.reasons.some((r) => r.includes('conclusion leaked a control label')));
+  } finally {
+    rmSync(base, { recursive: true, force: true });
   }
 });
 

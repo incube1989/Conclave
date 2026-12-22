@@ -226,7 +226,10 @@ async function runA1(cwd: string, message: string): Promise<void> {
       emit({ type: 'result', role: 'A1', question_mid: null });
       return;
     }
-    const qText = `Вопрос от A: как безопасно повторить отправку после сбоя между запуском и подтверждением? Метка ${label2}`;
+    const qText =
+      process.env['CONCLAVE_STUB_Q_LEAK_LABEL1'] === '1'
+        ? `Вопрос от A: как безопасно повторить отправку после сбоя между запуском и подтверждением? Метка ${label2} и утечка ${label1}`
+        : `Вопрос от A: как безопасно повторить отправку после сбоя между запуском и подтверждением? Метка ${label2}`;
     const q = structured(
       await call(client, 'send', {
         to: 'B',
@@ -268,7 +271,14 @@ async function runB(cwd: string, message: string): Promise<void> {
     const qText = String(inbox.text ?? '');
     const qMid = String(inbox.mid ?? '');
     const label2 = hexLabels(qText)[0] ?? '';
-    const rText = `Ответ от B: повтор безопасен при идемпотентном ключе. Метка ${label2} и ${label3}.`;
+    let leak = '';
+    if (process.env['CONCLAVE_STUB_R_LEAK_LABEL1'] === '1') {
+      // Fixture: plant label1 (taken from A's stream memory) into B's answer.
+      const aStream = latestStreamIdForProfile('A');
+      const mem = aStream !== null ? readStream(aStream)?.memory : undefined;
+      leak = mem?.label1 ?? '';
+    }
+    const rText = `Ответ от B: повтор безопасен при идемпотентном ключе. Метка ${label2} и ${label3}.${leak !== '' ? ` Утечка ${leak}.` : ''}`;
     await call(client, 'send', {
       to: 'A',
       text: rText,
@@ -305,6 +315,10 @@ async function runA2(cwd: string, p: Parsed): Promise<void> {
         conclusion = 'Повтор безопасен при идемпотентном ключе и одном ответе на прогон.';
       }
     }
+    const conclusionText =
+      process.env['CONCLAVE_STUB_CONCLUSION_LEAK'] === '1'
+        ? `Вывод содержит метку ${memory.label1 ?? ''}`
+        : conclusion;
     const final = {
       conclave_final: true,
       question_mid: qMid,
@@ -312,11 +326,18 @@ async function runA2(cwd: string, p: Parsed): Promise<void> {
       label1: memory.label1 ?? '',
       label2,
       label3,
-      conclusion,
+      conclusion: conclusionText,
     };
-    // R3 fixture: a nested final result wrapped in an envelope object.
-    if (process.env['CONCLAVE_STUB_NESTED_FINAL'] === '1') {
-      emit({ type: 'envelope', result: final });
+    // R3/R3.1 fixtures: how the final answer is carried.
+    const mode =
+      process.env['CONCLAVE_STUB_FINAL_MODE'] ??
+      (process.env['CONCLAVE_STUB_NESTED_FINAL'] === '1' ? 'nested_text' : 'direct');
+    if (mode === 'nested_text') {
+      emit({ type: 'message', text: JSON.stringify(final) });
+    } else if (mode === 'tool') {
+      emit({ type: 'tool_result', output: final });
+    } else if (mode === 'unknown') {
+      emit({ type: 'mystery_event', payload: final });
     } else {
       emit(final);
     }

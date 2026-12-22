@@ -67,11 +67,15 @@ import { ProcessSampler, readProcInfo, type ProcessLifecycle } from '../src/proc
 import { listMessages } from '../src/room.js';
 import {
   classifyA2Result,
+  conclusionLeaksLabel,
   extractStreamId,
   pairMcpProcesses,
   readMcpEnds,
   readMcpStarts,
+  textContainsLabel,
   verifySessionResume,
+  REDACTED_CONCLUSION,
+  type A2FinalClass,
   type ResumeExpectations,
   type ResumeVerifyResult,
 } from '../src/session-verify.js';
@@ -581,6 +585,19 @@ function buildExpectations(
   );
   const a2Event = answer !== undefined ? inboxEvents.find((e) => e.mid === answer.mid) : undefined;
   const activationCount = countActivations(meta.activation_dir, meta.run_id);
+  const labelHashes = [sha256Hex(labels.label1), sha256Hex(labels.label2), sha256Hex(labels.label3)];
+  // R4.1: redact a control label from the conclusion BEFORE anything is written,
+  // and remember only the FACT of the violation (the raw label never persists).
+  const classified = classifyA2Result(a2Stdout);
+  let a2FinalResult: A2FinalClass = classified;
+  let conclusionLabelLeak = false;
+  if (classified.kind === 'ok' && conclusionLeaksLabel(classified.result.conclusion, labelHashes)) {
+    a2FinalResult = {
+      kind: 'ok',
+      result: { ...classified.result, conclusion: REDACTED_CONCLUSION },
+    };
+    conclusionLabelLeak = true;
+  }
   return {
     runId: meta.run_id,
     externalStreamIdA1Sha256: streams.a1Id === '' ? '' : sha256Hex(streams.a1Id),
@@ -595,9 +612,10 @@ function buildExpectations(
     a1ExitCode: exits.a1,
     bExitCode: exits.b,
     a2ExitCode: exits.a2,
-    a2FinalResult: classifyA2Result(a2Stdout),
+    a2FinalResult,
     activationCount,
     budgetExceeded,
+    ...(conclusionLabelLeak ? { a2ConclusionLabelLeak: true } : {}),
     ...(question !== undefined ? { questionMid: question.mid } : {}),
     ...(answer !== undefined ? { answerMid: answer.mid } : {}),
     ...(aborted !== undefined ? { aborted } : {}),
@@ -620,8 +638,10 @@ function statusExitCode(status: ResumeVerifyResult['status']): number {
 
 /** Query the owner's background server READ-ONLY (never stopped/reconfigured). */
 function queryServiceStatus(ocBin: string | null): Record<string, unknown> {
+  const caution =
+    'absence of telemetry is NOT proof of the background server state or that it was used';
   if (ocBin === null || ocBin === '') {
-    return { queried: false, state: 'UNKNOWN', reason: 'no --oc binary provided' };
+    return { queried: false, state: 'UNKNOWN', usage_confirmed: false, reason: 'no --oc binary provided', note: caution };
   }
   try {
     const result = spawnSync(ocBin, ['service', 'status'], { encoding: 'utf8', timeout: 10_000 });
@@ -629,10 +649,11 @@ function queryServiceStatus(ocBin: string | null): Record<string, unknown> {
       queried: true,
       exit_code: result.status,
       stdout_present: typeof result.stdout === 'string' && result.stdout.trim() !== '',
-      note: 'read-only; the stand never stops or reconfigures shared services',
+      usage_confirmed: false,
+      note: `read-only; the stand never stops or reconfigures shared services; ${caution}`,
     };
   } catch {
-    return { queried: false, state: 'UNKNOWN', reason: 'query failed' };
+    return { queried: false, state: 'UNKNOWN', usage_confirmed: false, reason: 'query failed', note: caution };
   }
 }
 
@@ -643,6 +664,52 @@ function questionPublished(meta: RunMeta): boolean {
     (m) => m.from === 'A' && m.to === 'B' && m.expects_reply === true && m.reply_to === null,
   );
   return questions.length === 1;
+}
+
+interface LabelCheck {
+  readonly ok: boolean;
+  readonly reason: string;
+}
+
+/** R6.1: before B, the question must not leak label1 and must carry label2. */
+function questionLabelCheck(meta: RunMeta, label1Sha256: string, label2Sha256: string): LabelCheck {
+  const run = listMessages(meta.room_dir).filter((m) => m.run_id === meta.run_id);
+  const question = run.find(
+    (m) => m.from === 'A' && m.to === 'B' && m.expects_reply === true && m.reply_to === null,
+  );
+  if (question === undefined) {
+    return { ok: false, reason: 'no question published' };
+  }
+  if (textContainsLabel(question.text, label1Sha256)) {
+    return { ok: false, reason: 'question leaks label1 (memory label)' };
+  }
+  if (!textContainsLabel(question.text, label2Sha256)) {
+    return { ok: false, reason: 'question does not contain label2' };
+  }
+  return { ok: true, reason: '' };
+}
+
+/** R6.1: before A2, the answer must not leak label1 and must carry label2 and label3. */
+function answerLabelCheck(
+  meta: RunMeta,
+  label1Sha256: string,
+  label2Sha256: string,
+  label3Sha256: string,
+): LabelCheck {
+  const { answer } = findAnswer(meta.room_dir, meta.run_id);
+  if (answer === null) {
+    return { ok: false, reason: 'no linked answer' };
+  }
+  if (textContainsLabel(answer.text, label1Sha256)) {
+    return { ok: false, reason: 'answer leaks label1 (memory label)' };
+  }
+  if (!textContainsLabel(answer.text, label2Sha256)) {
+    return { ok: false, reason: 'answer does not contain label2' };
+  }
+  if (!textContainsLabel(answer.text, label3Sha256)) {
+    return { ok: false, reason: 'answer does not contain label3' };
+  }
+  return { ok: true, reason: '' };
 }
 
 async function live(
@@ -665,6 +732,9 @@ async function live(
 
   // Fresh labels live ONLY in memory; only their SHA-256 is persisted.
   const labels = { label1: freshLabel(), label2: freshLabel(), label3: freshLabel() };
+  const label1Sha = sha256Hex(labels.label1);
+  const label2Sha = sha256Hex(labels.label2);
+  const label3Sha = sha256Hex(labels.label3);
 
   const clients: ProcessLifecycle[] = [];
   const timeline: TimelineEntry[] = [];
@@ -782,6 +852,11 @@ async function live(
   if (!questionPublished(meta)) {
     return finish({ streams: { ...emptyStreams, a1Id }, exits, a2Stdout: '', budgetExceeded: cancelled, aborted: 'A1 did not publish exactly one valid question' });
   }
+  // R6.1: reject a leaking/incomplete question BEFORE spending B quota.
+  const qLabel = questionLabelCheck(meta, label1Sha, label2Sha);
+  if (!qLabel.ok) {
+    return finish({ streams: { ...emptyStreams, a1Id }, exits, a2Stdout: '', budgetExceeded: cancelled, aborted: `A1 question rejected before B: ${qLabel.reason}` });
+  }
 
   // --- Pause: cancellable, bounded by the deadline (R2) ---
   mark('pause_start');
@@ -815,6 +890,11 @@ async function live(
   }
   if (bId === a1Id) {
     return finish({ streams: { a1Id, a2Id: '', bId }, exits, a2Stdout: '', budgetExceeded: cancelled, aborted: 'B external stream id equals A1 (not independent)' });
+  }
+  // R6.1: reject a leaking/incomplete answer BEFORE spending A2 quota.
+  const rLabel = answerLabelCheck(meta, label1Sha, label2Sha, label3Sha);
+  if (!rLabel.ok) {
+    return finish({ streams: { a1Id, a2Id: '', bId }, exits, a2Stdout: '', budgetExceeded: cancelled, aborted: `B answer rejected before A2: ${rLabel.reason}` });
   }
 
   // --- Signal: external observer watches the room (no LLM) ---
