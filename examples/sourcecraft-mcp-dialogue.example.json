@@ -1,0 +1,20 @@
+{
+  "_comment": "PORTABLE TEMPLATE ONLY (ARCH-003.2 dialogue mode). One project-local opencode.json per participant, in TWO separate cwd (A and B). The dialogue server exposes three tools: brief, send, inbox. Replace the absolute paths with the ones for your machine. Do NOT edit global SourceCraft/OpenCode profiles. The D6 stand (scripts/dialogue-stand.ts) generates these automatically per run.",
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "conclave": {
+      "type": "local",
+      "command": [
+        "/absolute/path/to/node",
+        "/absolute/path/to/Conclave/dist/src/dialogue.js"
+      ],
+      "environment": {
+        "CONCLAVE_PROFILE": "A",
+        "CONCLAVE_RUN_ID": "run-2026-12-22-example",
+        "CONCLAVE_ROOM_DIR": "/absolute/path/to/Conclave/.conclave-local/003.2/run-2026-12-22-example/room",
+        "CONCLAVE_JOURNAL_DIR": "/absolute/path/to/Conclave/.conclave-local/003.2/run-2026-12-22-example/journal-a"
+      },
+      "enabled": true
+    }
+  }
+}

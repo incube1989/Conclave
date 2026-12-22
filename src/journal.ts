@@ -15,6 +15,21 @@ import path from 'node:path';
 /** Journal file name inside the run directory. */
 export const JOURNAL_FILE = 'probe.jsonl';
 
+/** Event journal file name for the ARCH-003.2 dialogue stand. */
+export const EVENT_FILE = 'dialogue.jsonl';
+
+/**
+ * Append one already-obfuscated technical event as a JSON line.
+ *
+ * Callers must pass only non-sensitive fields (identifiers, hashes, durations,
+ * results) — never raw message text, prompts, secrets or full RPC packets
+ * (agents.md §4.5, docs/WORKFLOW.md §5).
+ */
+export function appendEvent(dir: string, event: Record<string, unknown>): void {
+  mkdirSync(dir, { recursive: true });
+  appendFileSync(path.join(dir, EVENT_FILE), JSON.stringify(event) + '\n', 'utf8');
+}
+
 /** SHA-256 (hex) of a UTF-8 string. */
 export function sha256Hex(input: string): string {
   return createHash('sha256').update(input, 'utf8').digest('hex');

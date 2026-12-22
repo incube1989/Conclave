@@ -18,6 +18,9 @@ import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appendJournal, sha256Hex, type JournalRecord } from './journal.js';
+import { extractId, fail, respond, serveStdio, type RpcResponse } from './rpc.js';
+
+export type { JsonRpcErrorBody, RpcResponse } from './rpc.js';
 
 /** MCP protocol version advertised by the probe. */
 export const PROTOCOL_VERSION = '2024-11-05';
@@ -61,14 +64,6 @@ export interface ServerContext {
   readonly generateNonce: () => string;
 }
 
-export interface JsonRpcErrorBody {
-  readonly code: number;
-  readonly message: string;
-}
-
-export type RpcResponse =
-  | { readonly jsonrpc: '2.0'; readonly id: string | number | null; readonly result: unknown }
-  | { readonly jsonrpc: '2.0'; readonly id: string | number | null; readonly error: JsonRpcErrorBody };
 
 /** Parse CONCLAVE_PROFILE; return null when missing or unknown. */
 export function resolveProfile(env: NodeJS.ProcessEnv): Profile | null {
@@ -115,22 +110,6 @@ const BRIEF_TOOL = {
     'Returns the Conclave probe brief (workspace, channel, pid, role, session_id, nonce). Call with an empty object.',
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
 } as const;
-
-function respond(id: string | number | null, result: unknown): RpcResponse {
-  return { jsonrpc: '2.0', id, result };
-}
-
-function fail(id: string | number | null, code: number, message: string): RpcResponse {
-  return { jsonrpc: '2.0', id, error: { code, message } };
-}
-
-function extractId(message: Record<string, unknown>): string | number | null {
-  const id = message['id'];
-  if (typeof id === 'string' || typeof id === 'number') {
-    return id;
-  }
-  return null;
-}
 
 function handleToolsCall(
   message: Record<string, unknown>,
@@ -249,35 +228,12 @@ export function createServerContext(opts: RunOptions): ServerContext {
 export function runStdioServer(opts: RunOptions): void {
   const ctx = createServerContext(opts);
   const handle = createProtocolHandler(ctx);
-  const input = opts.input ?? process.stdin;
-  const output = opts.output ?? process.stdout;
-  const exit = opts.onExit ?? ((code: number) => process.exit(code));
-
-  input.setEncoding('utf8');
-  let buffer = '';
-  input.on('data', (chunk: string) => {
-    buffer += chunk;
-    let index: number;
-    while ((index = buffer.indexOf('\n')) >= 0) {
-      const line = buffer.slice(0, index).replace(/\r$/, '');
-      buffer = buffer.slice(index + 1);
-      if (line.trim() === '') {
-        continue;
-      }
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(line);
-      } catch {
-        output.write(JSON.stringify(fail(null, -32700, 'Parse error')) + '\n');
-        continue;
-      }
-      const response = handle(parsed);
-      if (response !== null) {
-        output.write(JSON.stringify(response) + '\n');
-      }
-    }
+  serveStdio({
+    handle,
+    ...(opts.input !== undefined ? { input: opts.input } : {}),
+    ...(opts.output !== undefined ? { output: opts.output } : {}),
+    ...(opts.onExit !== undefined ? { onExit: opts.onExit } : {}),
   });
-  input.on('end', () => exit(0));
 }
 
 function main(): void {
