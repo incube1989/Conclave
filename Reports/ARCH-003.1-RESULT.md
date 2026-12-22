@@ -1,14 +1,14 @@
 # ARCH-003.1 · SourceCraft MCP Probe — Result
 
-**Статус: `READY_FOR_LIVE_CHECK`** — диагностический код готов, S1–S5 `PASS` на macOS arm64 (Node 24.22.0). S6 (живой прогон `src do`) — `NOT RUN`, выполняет владелец. Движок `src do` — `UNKNOWN`.
+**Статус: `READY_FOR_LIVE_CHECK`** — стенд S6 подготовлен; S1–S5 `PASS` (13/13) на macOS arm64 (Node 24.22.0). S6 (живой `src do`) — `NOT RUN`, выполняет владелец.
 
 | | |
 |---|---|
 | Задача | [`Tasks/ARCH-003.1_SOURCECRAFT_MCP_PROBE.md`](../Tasks/ARCH-003.1_SOURCECRAFT_MCP_PROBE.md) |
 | Фаза | Integration Spike |
-| Дата (UTC) | 2026-12-21 |
-| Ветка | `spike/ARCH-003.1-sourcecraft-mcp` (база `main`, HEAD `ffc6f1b`) |
-| Commit/push/PR | Не создавались (по инструкции) |
+| Дата (UTC) | 2026-12-22 |
+| Ветка | `spike/ARCH-003.1-sourcecraft-mcp` |
+| Движок `src do` | **OpenCode** (подтверждён владельцем; CLI-проверкой — v2.0.27) |
 
 ## 1. Фактическое окружение
 
@@ -17,138 +17,152 @@
 | ОС | macOS Sonoma 14.7.6, `arm64` (Apple Silicon) |
 | Node.js | v24.22.0 (`/Users/ivanpresnov/.node/bin/node`) |
 | npm | 11.19.1 |
-| TypeScript | 5.9.3 (dev) |
-| @types/node | 24.19.5 (dev) |
-| MCP SDK | не использовался (см. §6) |
-| `src` CLI (SourceCraft) | **отсутствует в PATH** (`src: command not found`) |
-| `codex` CLI | не проверялся в этой задаче |
+| SourceCraft CLI (`src`) | **0.0.136** (`/Users/ivanpresnov/sourcecraft/bin/src`) |
+| OpenCode | **v2.0.27** (`/Users/ivanpresnov/Library/Application Support/sourcecraft/bin/opencode`) |
+| OpenCode config dir (глобальный) | `/Users/ivanpresnov/Library/Application Support/sourcecraft/opencode` |
+| TypeScript / @types/node | 5.9.3 / 24.19.5 (dev) |
+| MCP SDK | не использовался (узкая проба; JSON-RPC без зависимостей) |
 
-Установка зависимостей выполнена локально по явному разрешению владельца: `npm install` (только объявленные devDependencies `typescript` ^5 и `@types/node` ^24, без глобальных установок). Создан `package-lock.json`.
+Подтверждено CLI-проверкой (без LLM): `src --version` = 0.0.136; `opencode --version` = v2.0.27; `src reference` → `src do <message> [flags]` — «Run OpenCode with a prompt in headless mode». Движок по умолчанию для `src do` — OpenCode (по свидетельству владельца + справке CLI). Установка зависимостей — только объявленные devDependencies по разрешению.
 
 ## 2. Созданные и изменённые файлы
 
 Созданы:
-- [`src/probe.ts`](../src/probe.ts) — stdio MCP-сервер (инструмент `brief`), JSON-RPC 2.0 без внешних зависимостей.
-- [`src/journal.ts`](../src/journal.ts) — JSONL-журнал и сверка `session_id` + SHA-256(nonce).
-- [`scripts/verify.ts`](../scripts/verify.ts) — CLI сверки ответа клиента с журналом.
-- [`test/probe.test.ts`](../test/probe.test.ts) — изолированные тесты S1–S5 (реальный дочерний процесс).
-- [`examples/sourcecraft-mcp.example.json`](../examples/sourcecraft-mcp.example.json) — переносимый шаблон MCP-конфигурации (формат реального `src` — `UNKNOWN`).
+- [`src/probe.ts`](../src/probe.ts) — stdio MCP-сервер, имя сервера `conclave`, один инструмент `brief`.
+- [`src/journal.ts`](../src/journal.ts) — JSONL-журнал; сверка `session_id` + SHA-256(nonce), фильтры `profile` и `since`.
+- [`scripts/verify.ts`](../scripts/verify.ts) — CLI сверки (`--profile`, `--since`, `--since-file`).
+- [`test/probe.test.ts`](../test/probe.test.ts) — изолированные проверки S1–S5 (13 тестов).
+- [`examples/sourcecraft-mcp.example.json`](../examples/sourcecraft-mcp.example.json) — переносимый шаблон OpenCode-конфигурации.
+- `.conclave-local/s6-experiment/opencode.json` — **локальный** стенд S6 (вне Git).
 
-Изменены:
-- [`package.json`](../package.json) — исправлена команда `test` для Node 24; добавлены `probe`, `verify`; `clean` сделан переносимым.
-- [`README.md`](../README.md) — раздел ARCH-003.1 с шагами живого прогона.
+Изменены: [`package.json`](../package.json), [`README.md`](../README.md), [`docs/PROJECT_STATUS.md`](../docs/PROJECT_STATUS.md). `Specs/`, `Tasks/` не изменялись.
 
-Не изменялись: `Specs/`, `Tasks/`, `.gitignore` (`.conclave-local/` уже игнорируется — строка 160). `dist/` в Git не попадает.
+## 3. Подтверждение конфигурации OpenCode
 
-## 3. Определение движка `src do`
-
-`src` не установлен в этом окружении, поэтому фактический движок по умолчанию **не подтверждён**: статус `UNKNOWN`. Поведение upstream OpenCode за поведение SourceCraft не выдаётся.
-
-Что должен проверить владелец (после установки CLI), до шага S6:
-1. `src --version` и `src do --help` — зафиксировать версию и поддерживаемые флаги.
-2. Как `src do` выбирает движок по умолчанию (конфиг/переменная/профиль) — записать фактическое значение.
-3. Поддерживается ли **локальная** конфигурация MCP для headless-запуска и как выбирается профиль (локальный профиль предпочтительнее глобального).
-4. Зафиксировать формат регистрации внешнего stdio-MCP (см. шаблон в `examples/`).
-
-Если в установленной сборке документирован только HTTP-транспорт — это отдельный результат; тогда нужен минимальный HTTP-вариант (сейчас не строится, чтобы не держать два транспорта заранее).
-
-## 4. Результаты проверок S1–S5
-
-Все проверки — реальный дочерний процесс stdio, без LLM и сетевых вызовов моделей. Команда запуска набора: `npm test`.
-
-| ID | Проверка | Команда | Результат |
-|---|---|---|---|
-| S1 | Чистый запуск из корня, нет сетевых вызовов моделей | `npm test` | **PASS** — одна документированная команда; статическая проверка отсутствия `node:http/https/net/tls/dgram` в `src/probe.ts` |
-| S2 | Согласование версии, `tools/list`, `tools/call` | `npm test` (S2) | **PASS** — виден ровно один `brief`; ответ — валидный JSON |
-| S3 | Два процесса A и B | `npm test` (S3) | **PASS** — свои профили и `session_id`; повтор в процессе сохраняет `session_id`, меняет `nonce` |
-| S4 | Ошибки и сверка | `npm test` (S4a–S4d) | **PASS** — отклонены: аргументы с `pid`, неизвестный инструмент, неверный/отсутствующий профиль, изменённый `nonce`, чужой `session_id`; корректная сверка успешна |
-| S5 | Гигиена | `npm test` (S5a–S5d) | **PASS** — stdout только протокол; EOF завершает процесс; журнал игнорируется Git; запуск из пути с пробелами работает |
-
-Сводка `npm test`: `tests 11 · pass 11 · fail 0`. `npm run typecheck` — OK, `npm run build` — OK.
-
-### Наблюдения (ручной прогон протокола)
+Формат MCP-конфигурации проверен локально (`opencode debug config` из каталога проекта, без LLM). OpenCode принимает проектный `opencode.json` и нормализует его:
 
 ```
-$ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
-    '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"brief","arguments":{}}}' \
-  | CONCLAVE_PROFILE=B CONCLAVE_RUN_MODE=manual node dist/src/probe.js
-{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"conclave-probe","version":"0.1.0"}}}
-{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"{\"workspace\":\"lab\",\"channel\":\"general\",\"pid\":\"B\",\"role\":\"Architect\",\"session_id\":\"680f865d-0d6d-4f17-b540-7bb64c4779dc\",\"nonce\":\"<16 random bytes hex>\"}"}],...}}
+"mcp": {
+  "conclave": { "type": "local", "command": [ ... ], "environment": { ... }, "enabled": true }
+}
+→ mcp.servers.conclave { type: local, command: [...], environment: {...}, disabled: false }
 ```
 
-Запись журнала (сырой `nonce` не сохраняется — только SHA-256):
+- Ключ сервера — **`conclave`** (унифицировано). `command` — массив абсолютных путей. `environment` — объект строк. `type: "local"`.
+- Проектный `opencode.json` обнаруживается при запуске из соответствующего каталога (проверено на временном каталоге и на стенде S6).
+
+## 4. Стенд S6 (изолированный)
+
+Каталог `.conclave-local/s6-experiment/` (игнорируется Git; глобальные настройки не затрагиваются):
 
 ```
-{"ts":"2026-12-21T22:25:10.273Z","session_id":"680f865d-0d6d-4f17-b540-7bb64c4779dc","profile":"B","method":"tools/call","tool":"brief","result":"ok","nonce_sha256":"7718faa43e163e1746d8b2594c7f03195a4ad8a36f53703da38cadafd52c627f"}
+.conclave-local/s6-experiment/
+├── opencode.json          # проект: mcp.conclave (profile B, отдельный журнал)
+└── journal/               # отдельный S6-журнал (пустой до запуска)
 ```
 
-Сверка (`node dist/scripts/verify.js`):
+`opencode.json` (фактические абсолютные пути этого Mac):
 
-| Вход | `ok` | `reason` | exit |
-|---|---|---|---|
-| корректные `session_id` + `nonce` | `true` | `match` | 0 |
-| изменённый `nonce` | `false` | `nonce_mismatch` | 1 |
-| чужой `session_id` | `false` | `no_matching_record` | 1 |
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "conclave": {
+      "type": "local",
+      "command": ["/Users/ivanpresnov/.node/bin/node", "/Users/ivanpresnov/Projects/Conclave/dist/src/probe.js"],
+      "environment": {
+        "CONCLAVE_PROFILE": "B",
+        "CONCLAVE_JOURNAL_DIR": "/Users/ivanpresnov/Projects/Conclave/.conclave-local/s6-experiment/journal"
+      },
+      "enabled": true
+    }
+  }
+}
+```
 
-## 5. Инструкции для ручного живого прогона (S6) — macOS
+## 5. Результаты проверок S1–S5
 
-Абсолютные пути для этого Mac:
+Команда: `npm test` (реальный дочерний процесс stdio, без LLM). Итог: **13/13 PASS**; `npm run typecheck` — OK, `npm run build` — OK.
 
-- Node: `/Users/ivanpresnov/.node/bin/node`
-- Точка входа сервера: `/Users/ivanpresnov/Projects/Conclave/dist/src/probe.js`
-- Сверка: `/Users/ivanpresnov/Projects/Conclave/dist/scripts/verify.js`
+| ID | Проверка | Результат |
+|---|---|---|
+| S1 | Чистый запуск из корня, нет сетевых вызовов моделей | **PASS** |
+| S2 | Согласование версии, `tools/list` (один `brief`), `tools/call` → валидный JSON | **PASS** |
+| S3 | Процессы A/B: свои профили и `session_id`; повтор сохраняет ID, меняет `nonce` | **PASS** |
+| S4a–S4d | Отклонены: подмена `pid`, неизвестный инструмент, неверный профиль, изменённый `nonce`, чужой `session_id` | **PASS** |
+| S4e | Сверка с `--profile`: чужой профиль → `profile_mismatch` | **PASS** |
+| S4f | Сверка с `--since`: запись старше метки → `stale_record` | **PASS** |
+| S5a–S5d | stdout только протокол; EOF завершает процесс; журнал игнорируется Git; путь с пробелами | **PASS** |
 
-Порядок:
+Дополнительно выполнен сквозной локальный сценарий сверки S6 (без `src do`): сброс журнала → метка старта → протокольный `brief` → `verify --profile B --since-file` → `{"ok":true,"reason":"match"}` (exit 0); с профилем A → `profile_mismatch`; с будущим `since` → `stale_record`. Сырой `nonce` в журнал не пишется — только SHA-256.
+
+## 6. Инструкции для владельца: живой прогон S6
+
+Абсолютные пути этого Mac: Node `/Users/ivanpresnov/.node/bin/node`; точка входа `/Users/ivanpresnov/Projects/Conclave/dist/src/probe.js`; сверка `/Users/ivanpresnov/Projects/Conclave/dist/scripts/verify.js`; `src` `/Users/ivanpresnov/sourcecraft/bin/src`.
+
+**Шаг 0 — сборка (в корне проекта):**
 
 ```sh
-cd /Users/ivanpresnov/Projects/Conclave
-npm run build
-
-# 1) Проверить сервер вручную (без LLM)
-printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
-  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"brief","arguments":{}}}' \
-  | CONCLAVE_PROFILE=B CONCLAVE_RUN_MODE=manual /Users/ivanpresnov/.node/bin/node dist/src/probe.js
-
-# 2) Зарегистрировать stdio-MCP в ЛОКАЛЬНОЙ (не глобальной) конфигурации src,
-#    профиль B: command=/Users/ivanpresnov/.node/bin/node,
-#    args=["/Users/ivanpresnov/Projects/Conclave/dist/src/probe.js"],
-#    env CONCLAVE_PROFILE=B, CONCLAVE_RUN_MODE=manual.
-#    Шаблон: examples/sourcecraft-mcp.example.json (формат реального src — UNKNOWN).
-
-# 3) Открыть НОВЫЙ сеанс src do с промптом:
-#    «Используй только инструмент brief MCP-сервера conclave. Вызови его один раз
-#     с пустым объектом. Верни полученный JSON без изменений. Если инструмент
-#     недоступен, верни MCP_UNAVAILABLE. Не выполняй команды, не читай файлы и не
-#     имитируй ответ.»
-
-# 4) Сверить пару session_id + nonce из ответа модели с журналом:
-node dist/scripts/verify.js --session <session_id> --nonce <nonce>
-#    либо: node dist/scripts/verify.js --json-file /path/to/model-response.json
-#    ожидается: {"ok":true,"reason":"match"}, exit 0
-
-# 5) Отключить профиль B — вернуть MCP-конфигурацию в исходное состояние.
+cd /Users/ivanpresnov/Projects/Conclave && npm run build
 ```
 
-Как **не** менять глобальный профиль: правьте только локальный конфиг проекта/сеанса `src`; перед шагом 2 сделайте резервную копию файла конфигурации; после шага 5 удалите добавленную секцию `conclave-probe` и убедитесь, что поведение `src do` вернулось к исходному. Не выполняйте глобальный вход/генерацию и не трогайте чужие учётные данные.
+**Шаг 1 — одна готовая команда запуска настоящего `src do`** (сброс журнала + метка старта + запуск из каталога стенда):
 
-Критерий успеха S6: в ручном журнале (`.conclave-local/manual/probe.jsonl`) есть запись `result:"ok"` для профиля B, и пара `session_id` + SHA-256(`nonce`) из ответа модели совпадает. Прямой вызов Node, тестовый клиент или чтение файла за S6 не засчитываются. Успешный S6 не закрывает POC-02/TC-02/wake/resume/нативных субагентов.
+```sh
+cd /Users/ivanpresnov/Projects/Conclave/.conclave-local/s6-experiment \
+  && rm -f journal/probe.jsonl \
+  && date -u +%Y-%m-%dT%H:%M:%SZ > journal/session-start.txt \
+  && /Users/ivanpresnov/sourcecraft/bin/src do "Используй только инструмент brief MCP-сервера conclave. Вызови его один раз с пустым объектом. Верни полученный JSON без изменений. Если инструмент недоступен, верни MCP_UNAVAILABLE. Не выполняй команды, не читай файлы и не имитируй ответ."
+```
 
-## 6. Ограничения
+**Шаг 2 — команда проверки результата** (из корня проекта; подставить `session_id` и `nonce` из ответа модели):
 
-- **Движок `src do` — `UNKNOWN`** (CLI отсутствует). Формат реальной MCP-конфигурации `src` не подтверждён; шаблон в `examples/` — ориентировочный.
-- **Windows — `NOT RUN`.** Код переносим (Node-скрипты, без `rm`/shell-глоба, `path`/`fileURLToPath`, `process.execPath`), но на Windows не проверялся.
-- **MCP-совместимость — частичная.** Реализовано подмножество: `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`; используется `protocolVersion: "2024-11-05"`. Полная совместимость MCP не заявляется; официальный MCP SDK не применялся (узкая проба допускает JSON-RPC без зависимостей).
-- Профиль `A/B` — метки эксперимента, не доказательство защищённой идентичности. Сверка `session_id`+`nonce` служит диагностике пути вызова, не защитой от подделки агентом с полным доступом к машине.
-- Наблюдения S1–S5 относятся только к комбинации macOS arm64 + Node 24.22.0.
+```sh
+cd /Users/ivanpresnov/Projects/Conclave && node dist/scripts/verify.js \
+  --dir .conclave-local/s6-experiment/journal \
+  --profile B \
+  --since-file .conclave-local/s6-experiment/journal/session-start.txt \
+  --session <session_id> --nonce <nonce>
+# либо, если модель вернула JSON целиком:
+#   ... --json '<JSON модели>'  (вместо --session/--nonce)
+```
 
-## 7. Архитектурные замечания
+**Шаг 3 — отключение экспериментальной конфигурации** (глобальные настройки SourceCraft/OpenCode не менялись):
 
-1. **Регрессия Node 24.** Команда `node --test dist/test/` на Node 24.22.0 падает с `MODULE_NOT_FOUND` (позиционный путь-каталог больше не трактуется как корень поиска тестов). Исправлено на переносимый вариант `node --test "dist/test/**/*.test.js"` (глоб раскрывает сам Node, двойные кавычки предотвращают раскрытие shell — одинаково работает в zsh и cmd). Затронут `package.json`.
-2. **stdio выбран осознанно** для этой пробы: нет постоянно запущенного HTTP-сервиса. Общее направление продукта (Streamable HTTP) здесь не реализуется; при подтверждении HTTP-only у `src` — отдельный минимальный HTTP-вариант.
-3. **Гигиена журнала.** Разделение каталогов `.conclave-local/manual` и `.conclave-local/test`; в журнал пишутся только UTC-время, `session_id`, профиль, метод, имя инструмента, результат и SHA-256 nonce. Секреты/промпты/полные RPC/окружение не сохраняются.
-4. **Устойчивость к cwd/пробелам.** Пути к точке входа и журналу вычисляются от расположения модуля (`import.meta.url`), а не от cwd; проверено на каталоге с пробелами.
-5. **Следующий срез** — обмен вопрос/ответ двух независимых клиентов через общую комнату — отдельное ТЗ.
+```sh
+rm -rf /Users/ivanpresnov/Projects/Conclave/.conclave-local/s6-experiment
+```
 
-## 8. Следствие
+Повторный запуск воспроизводится созданием стенда заново по шаблону [`examples/sourcecraft-mcp.example.json`](../examples/sourcecraft-mcp.example.json).
 
-Срез готов к ручной проверке владельцем (`READY_FOR_LIVE_CHECK`). Статусы POC-02 и TC-02 не меняются (`NOT RUN`). Дополнительная реализация не выполнялась.
+### Критерии PASS / FAIL для S6
+
+| Итог | Условие |
+|---|---|
+| **PASS** | `verify` вернул `{"ok":true,"reason":"match"}` (exit 0) для пары `session_id` + `nonce` из ответа модели; в журнале `.conclave-local/s6-experiment/journal/probe.jsonl` есть запись `result:"ok"`, `profile:"B"`, с `ts` ≥ метки старта. В отчёте зафиксированы фактический движок (OpenCode) и версии. |
+| **FAIL** | `verify` вернул `ok:false` (любая причина: `nonce_mismatch`, `profile_mismatch`, `stale_record`, `no_matching_record`), либо модель вернула `MCP_UNAVAILABLE` (инструмент не предложен серверу/клиенту), либо ответ модели не является ожидаемым JSON. |
+| **BLOCKED/INCONCLUSIVE** | `src do` не стартовал или не загрузил MCP-сервер `conclave` по причинам конфигурации; зафиксировать вывод и версии, статус S6 не засчитывать. |
+
+Не засчитывать за S6 прямой вызов Node, тестовый клиент, ручное чтение файла или успех интерактивного `src code`.
+
+## 7. Ограничения
+
+- **S6 не выполнялся** — это живое доказательство, которое даёт только владелец.
+- **Windows — `NOT RUN`.** Код переносим (Node-скрипты, без `rm`/shell-глоба, `process.execPath`, `fileURLToPath`), но не проверялся.
+- **MCP-совместимость частичная:** `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`; `protocolVersion 2024-11-05`. Полная совместимость MCP не заявляется; официальный SDK не применялся.
+- **Обнаружение проектного конфига под обёрткой `src do`** подтверждено косвенно (OpenCode находит `opencode.json` из cwd; `src do` использует cwd как workspace). На живом прогоне S6 это подтвердится фактически.
+- Профиль A/B — метки эксперимента; сверка `session_id`+`nonce` — диагностика пути вызова, не защита от агента с полным доступом к машине.
+- Наблюдения S1–S5 валидны для macOS arm64 + Node 24.22.0.
+
+## 8. Архитектурные замечания
+
+1. **Имя MCP-сервера унифицировано на `conclave`** (serverInfo + ключ конфигурации + промпт).
+2. **Профиль-конформанс S6:** сверка принимает `--profile B`; запись с иным профилем отклоняется (`profile_mismatch`).
+3. **Исключён зачёт прошлой записи:** отдельный S6-журнал + сброс журнала и метка старта в команде запуска; сверка с `--since-file` игнорирует записи старше метки (`stale_record`).
+4. **Изоляция:** стенд в `.conclave-local/s6-experiment/` (вне Git); глобальные профили SourceCraft/OpenCode не изменяются.
+5. **Регрессия Node 24** в `npm test` исправлена ранее (глоб `dist/test/**/*.test.js`).
+6. Следующий срез (обмен вопрос/ответ двух независимых клиентов через общую комнату) — отдельное ТЗ.
+
+## 9. Следствие
+
+Стенд готов, локальные проверки зелёные; S6 ожидает живого прогона владельцем. Статусы POC-02 и TC-02 не меняются (`NOT RUN`). Дополнительная функциональность не реализовывалась.

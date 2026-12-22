@@ -21,7 +21,7 @@ import { appendJournal, sha256Hex, type JournalRecord } from './journal.js';
 
 /** MCP protocol version advertised by the probe. */
 export const PROTOCOL_VERSION = '2024-11-05';
-export const SERVER_NAME = 'conclave-probe';
+export const SERVER_NAME = 'conclave';
 export const SERVER_VERSION = '0.1.0';
 
 /** Fixed experiment labels (not proof of a secured identity). */
@@ -284,7 +284,7 @@ function main(): void {
   const profile = resolveProfile(process.env);
   if (profile === null) {
     process.stderr.write(
-      `conclave-probe: ${PROFILE_ENV} must be "A" or "B" (missing or unknown profile rejected)\n`,
+      `conclave: ${PROFILE_ENV} must be "A" or "B" (missing or unknown profile rejected)\n`,
     );
     process.exit(2);
     return;

@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { verifyCall } from '../src/journal.js';
+import { appendJournal, sha256Hex, verifyCall } from '../src/journal.js';
 import type { BriefPayload } from '../src/probe.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -144,7 +144,7 @@ test('S2: stdio handshake, tools/list and tools/call brief', { timeout: 15000 },
     });
     const initResult = init.result as { protocolVersion: string; serverInfo: { name: string } };
     assert.equal(initResult.protocolVersion, '2024-11-05');
-    assert.equal(initResult.serverInfo.name, 'conclave-probe');
+    assert.equal(initResult.serverInfo.name, 'conclave');
 
     client.notify('notifications/initialized', {});
 
@@ -261,6 +261,50 @@ test('S4d: verify rejects tampered nonce and foreign session', { timeout: 15000 
   } finally {
     client.end();
     await client.waitExit();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('S4e: verify enforces profile match (S6 profile B)', () => {
+  const dir = tmpDir('conclave-s4e-');
+  try {
+    const nonce = 'a'.repeat(32);
+    appendJournal(dir, {
+      ts: new Date().toISOString(),
+      session_id: 'sess-e',
+      profile: 'B',
+      method: 'tools/call',
+      tool: 'brief',
+      result: 'ok',
+      nonce_sha256: sha256Hex(nonce),
+    });
+    assert.equal(verifyCall(dir, 'sess-e', nonce, { profile: 'B' }).ok, true);
+    const wrongProfile = verifyCall(dir, 'sess-e', nonce, { profile: 'A' });
+    assert.equal(wrongProfile.ok, false);
+    assert.equal(wrongProfile.reason, 'profile_mismatch');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('S4f: verify rejects records older than --since (no stale S6 credit)', () => {
+  const dir = tmpDir('conclave-s4f-');
+  try {
+    const nonce = 'b'.repeat(32);
+    appendJournal(dir, {
+      ts: '2020-01-01T00:00:00.000Z',
+      session_id: 'sess-f',
+      profile: 'B',
+      method: 'tools/call',
+      tool: 'brief',
+      result: 'ok',
+      nonce_sha256: sha256Hex(nonce),
+    });
+    assert.equal(verifyCall(dir, 'sess-f', nonce).ok, true);
+    const stale = verifyCall(dir, 'sess-f', nonce, { since: '2026-01-01T00:00:00.000Z' });
+    assert.equal(stale.ok, false);
+    assert.equal(stale.reason, 'stale_record');
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

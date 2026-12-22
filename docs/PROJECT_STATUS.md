@@ -1,13 +1,13 @@
 # PROJECT_STATUS · Статус проекта Conclave
 
-Обновлено: 2026-12-21 · фаза: **Integration Spike** · продуктовая реализация не начата
+Обновлено: 2026-12-22 · фаза: **Integration Spike** · продуктовая реализация не начата
 
 > Этот файл — короткая сводка «где мы сейчас». Источник истины — [`Specs/`](../Specs/).
 > Обновляется при изменении статуса POC/TC или при завершении среза.
 
 ## 1. Где мы сейчас
 
-Репозиторий инициализирован как Node + TypeScript проект. Диагностический код первого среза (ARCH-003.1) готов: stdio MCP-сервер с инструментом `brief` и изолированные проверки S1–S5 — `PASS` на macOS arm64 / Node 24.22.0. Живой прогон S6 (настоящий `src do`) выполняет владелец; движок `src` — `UNKNOWN`. Эксперименты POC по-прежнему `NOT RUN`.
+Репозиторий инициализирован как Node + TypeScript проект. Диагностический код первого среза (ARCH-003.1) готов: stdio MCP-сервер `conclave` с инструментом `brief` и изолированные проверки S1–S5 — `PASS` (13/13) на macOS arm64 / Node 24.22.0. Движок `src do` подтверждён — **OpenCode v2.0.27** (SourceCraft CLI 0.0.136). Стенд S6 (`.conclave-local/s6-experiment/`) подготовлен; живой прогон выполняет владелец. Эксперименты POC по-прежнему `NOT RUN`.
 
 | Область | Состояние |
 |---|---|
@@ -43,7 +43,7 @@
 | POC-08 | Ресурсы и экономика (0/1/3 активных) | NOT RUN |
 | POC-09 | Повреждение последовательности доставки | NOT RUN |
 
-Первый срез: [`Tasks/ARCH-003.1_SOURCECRAFT_MCP_PROBE.md`](../Tasks/ARCH-003.1_SOURCECRAFT_MCP_PROBE.md) — статус `READY_FOR_LIVE_CHECK` (S1–S5 `PASS` на macOS arm64 / Node 24.22.0; S6 `NOT RUN`, Windows `NOT RUN`). Результат — [`Reports/ARCH-003.1-RESULT.md`](../Reports/ARCH-003.1-RESULT.md).
+Первый срез: [`Tasks/ARCH-003.1_SOURCECRAFT_MCP_PROBE.md`](../Tasks/ARCH-003.1_SOURCECRAFT_MCP_PROBE.md) — статус `READY_FOR_LIVE_CHECK` (S1–S5 `PASS` 13/13 на macOS arm64 / Node 24.22.0; стенд S6 подготовлен; S6 `NOT RUN`, Windows `NOT RUN`). Результат — [`Reports/ARCH-003.1-RESULT.md`](../Reports/ARCH-003.1-RESULT.md).
 
 ## 4. Приёмочные тесты
 

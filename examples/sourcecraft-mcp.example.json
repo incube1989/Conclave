@@ -1,18 +1,18 @@
 {
-  "_comment": "PORTABLE TEMPLATE ONLY. The real MCP-config format of `src do` / SourceCraft OpenCode is UNKNOWN in this spike (src CLI was not installed). Adapt field names to the documented format of the installed build, and replace the absolute paths with the ones for your Mac. Do not edit global profiles; register this server only in the local project/profile used for the probe.",
-  "_env": {
-    "CONCLAVE_PROFILE": "B",
-    "CONCLAVE_RUN_MODE": "manual"
-  },
-  "mcpServers": {
-    "conclave-probe": {
-      "type": "stdio",
-      "command": "/absolute/path/to/node",
-      "args": ["/absolute/path/to/Conclave/dist/src/probe.js"],
-      "env": {
+  "_comment": "PORTABLE TEMPLATE ONLY. OpenCode / SourceCraft project config (opencode.json). Format confirmed against SourceCraft CLI 0.0.136 + OpenCode v2.0.27 on macOS arm64. Replace the absolute paths with the ones for your machine. Register this server only in a project-local config; do NOT edit global SourceCraft/OpenCode profiles.",
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "conclave": {
+      "type": "local",
+      "command": [
+        "/absolute/path/to/node",
+        "/absolute/path/to/Conclave/dist/src/probe.js"
+      ],
+      "environment": {
         "CONCLAVE_PROFILE": "B",
-        "CONCLAVE_RUN_MODE": "manual"
-      }
+        "CONCLAVE_JOURNAL_DIR": "/absolute/path/to/Conclave/.conclave-local/s6-experiment/journal"
+      },
+      "enabled": true
     }
   }
 }

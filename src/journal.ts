@@ -42,6 +42,8 @@ export type VerifyReason =
   | 'journal_not_found'
   | 'session_mismatch'
   | 'nonce_mismatch'
+  | 'profile_mismatch'
+  | 'stale_record'
   | 'no_matching_record';
 
 export interface VerifyResult {
@@ -49,15 +51,29 @@ export interface VerifyResult {
   readonly reason: VerifyReason;
 }
 
+export interface VerifyOptions {
+  /** Require the matched record to carry this profile (e.g. 'B' for S6). */
+  readonly profile?: string;
+  /** Require the matched record ts to be >= this ISO-8601 UTC timestamp. */
+  readonly since?: string;
+}
+
 /**
  * Correlate a client-reported (session_id, nonce) pair with a successful
- * `tools/call brief` record in the journal. Used for diagnostics only; it is
- * not a defence against an agent with full machine access.
+ * `tools/call brief` record in the journal. Diagnostics only; it is not a
+ * defence against an agent with full machine access.
  *
- * - a tampered nonce (session matches, hash differs) => `nonce_mismatch`;
- * - a foreign session_id (no record) => `session_mismatch`.
+ * - tampered nonce (session matches, hash differs) => `nonce_mismatch`;
+ * - foreign session_id (no matching record) => `no_matching_record`;
+ * - session+nonce match but wrong profile => `profile_mismatch`;
+ * - session+nonce match but ts < since => `stale_record`.
  */
-export function verifyCall(dir: string, sessionId: string, nonce: string): VerifyResult {
+export function verifyCall(
+  dir: string,
+  sessionId: string,
+  nonce: string,
+  options: VerifyOptions = {},
+): VerifyResult {
   const file = path.join(dir, JOURNAL_FILE);
   if (!existsSync(file)) {
     return { ok: false, reason: 'journal_not_found' };
@@ -65,6 +81,9 @@ export function verifyCall(dir: string, sessionId: string, nonce: string): Verif
   const wantHash = sha256Hex(nonce);
   const lines = readFileSync(file, 'utf8').split('\n');
   let sawSession = false;
+  let sawSessionNonce = false;
+  let sawProfileMismatch = false;
+  let sawStale = false;
   for (const line of lines) {
     const trimmed = line.trim();
     if (trimmed === '') {
@@ -83,12 +102,29 @@ export function verifyCall(dir: string, sessionId: string, nonce: string): Verif
     if (record.method !== 'tools/call' || record.tool !== 'brief' || record.result !== 'ok') {
       continue;
     }
-    if (record.session_id === sessionId) {
-      sawSession = true;
-      if (record.nonce_sha256 === wantHash) {
-        return { ok: true, reason: 'match' };
-      }
+    if (record.session_id !== sessionId) {
+      continue;
     }
+    sawSession = true;
+    if (record.nonce_sha256 !== wantHash) {
+      continue;
+    }
+    sawSessionNonce = true;
+    if (options.profile !== undefined && record.profile !== options.profile) {
+      sawProfileMismatch = true;
+      continue;
+    }
+    if (options.since !== undefined && typeof record.ts === 'string' && record.ts < options.since) {
+      sawStale = true;
+      continue;
+    }
+    return { ok: true, reason: 'match' };
+  }
+  if (sawSessionNonce && sawProfileMismatch) {
+    return { ok: false, reason: 'profile_mismatch' };
+  }
+  if (sawSessionNonce && sawStale) {
+    return { ok: false, reason: 'stale_record' };
   }
   if (sawSession) {
     return { ok: false, reason: 'nonce_mismatch' };

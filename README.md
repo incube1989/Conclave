@@ -45,41 +45,37 @@ npm test            # сборка + node --test dist/test/
 
 ## ARCH-003.1 · Проба MCP из SourceCraft (stdio)
 
-Диагностический срез: минимальный stdio MCP-сервер (без внешних зависимостей) с одним инструментом `brief`. Поддерживается узкий набор MCP/JSON-RPC 2.0 (`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`). Статус, ограничения и доказательства — в [`Reports/ARCH-003.1-RESULT.md`](Reports/ARCH-003.1-RESULT.md).
+Диагностический срез: минимальный stdio MCP-сервер (без внешних зависимостей) с одним инструментом `brief`, имя сервера — `conclave`. Поддерживается узкий набор MCP/JSON-RPC 2.0 (`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`). Статус, ограничения и доказательства — в [`Reports/ARCH-003.1-RESULT.md`](Reports/ARCH-003.1-RESULT.md).
 
 ```sh
 npm run build          # собрать dist/
 npm test               # изолированные тесты S1–S5 (реальный дочерний процесс, без LLM)
 ```
 
-Минимальные действия для живого прогона (S6) на macOS:
+Живой прогон (S6) на macOS через изолированный стенд `.conclave-local/s6-experiment/` (глобальные настройки SourceCraft/OpenCode не меняются; переносимый шаблон — [`examples/sourcecraft-mcp.example.json`](examples/sourcecraft-mcp.example.json)):
 
 ```sh
-# 1) Версии
-node --version && npm --version && src --version
+# 1) Одна команда: сброс журнала + метка старта + запуск настоящего src do
+cd /Users/ivanpresnov/Projects/Conclave/.conclave-local/s6-experiment \
+  && rm -f journal/probe.jsonl \
+  && date -u +%Y-%m-%dT%H:%M:%SZ > journal/session-start.txt \
+  && /Users/ivanpresnov/sourcecraft/bin/src do "Используй только инструмент brief MCP-сервера conclave. Вызови его один раз с пустым объектом. Верни полученный JSON без изменений. Если инструмент недоступен, верни MCP_UNAVAILABLE. Не выполняй команды, не читай файлы и не имитируй ответ."
 
-# 2) Сборка
-npm run build
+# 2) Проверка результата (профиль B + свежесть) из корня проекта
+node dist/scripts/verify.js \
+  --dir .conclave-local/s6-experiment/journal \
+  --profile B \
+  --since-file .conclave-local/s6-experiment/journal/session-start.txt \
+  --session <session_id> --nonce <nonce>
+# ожидается {"ok":true,"reason":"match"}, exit 0
 
-# 3) Проверить профиль B вручную (порт протокола, без LLM)
-printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
-  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"brief","arguments":{}}}' \
-  | CONCLAVE_PROFILE=B CONCLAVE_RUN_MODE=manual node dist/src/probe.js
-
-# 4) Прописать профиль B в поддерживаемом месте MCP-конфигурации src
-#    (переносимый шаблон: examples/sourcecraft-mcp.example.json) и открыть НОВЫЙ сеанс src do.
-
-# 5) Сверить пару session_id + nonce из ответа модели с журналом
-node dist/scripts/verify.js --session <session_id> --nonce <nonce>
-# либо из JSON-ответа модели:
-node dist/scripts/verify.js --json-file /path/to/model-response.json
-
-# 6) Отключить профиль B (вернуть MCP-конфигурацию в исходное состояние).
+# 3) Отключение: глобальные настройки не менялись; удалить стенд
+rm -rf /Users/ivanpresnov/Projects/Conclave/.conclave-local/s6-experiment
 ```
 
-- Промпт второго запуска: «Используй только инструмент brief MCP-сервера conclave. Вызови его один раз с пустым объектом. Верни полученный JSON без изменений. Если инструмент недоступен, верни MCP_UNAVAILABLE. Не выполняй команды, не читай файлы и не имитируй ответ.»
-- Профиль выбирается переменной `CONCLAVE_PROFILE=A|B` при запуске сервера (A — Developer, B — Architect). Отсутствующий или неизвестный профиль отклоняется с кодом выхода 2.
-- Журнал: `.conclave-local/manual/` для ручных запусков и `.conclave-local/test/` для тестов (оба игнорируются Git). Сырой `nonce` не пишется — только SHA-256.
+- Профиль выбирается переменной `CONCLAVE_PROFILE=A|B` при запуске сервера (A — Developer, B — Architect). Отсутствующий или неизвестный профиль отклоняется с кодом выхода 2. В стенде S6 зафиксирован `B`.
+- Журнал: `.conclave-local/s6-experiment/journal/` (S6), `.conclave-local/manual/` (ручные), `.conclave-local/test/` (тесты) — все игнорируются Git. Сырой `nonce` не пишется — только SHA-256.
+- Проверка S6 отклоняет чужой `session_id`, изменённый `nonce`, запись с другим профилем (`profile_mismatch`) и запись старше метки старта (`stale_record`).
 - Windows: команды переносимы (Node-скрипты, без `rm`/shell-глоба). Статус Windows — `NOT RUN`.
 
 ## Документация
