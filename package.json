@@ -17,7 +17,9 @@
     "dialogue": "node dist/src/dialogue.js",
     "verify": "node dist/scripts/verify.js",
     "stand": "node dist/scripts/dialogue-stand.js",
-    "verify-dialogue": "node dist/scripts/verify-dialogue.js"
+    "verify-dialogue": "node dist/scripts/verify-dialogue.js",
+    "session-stand": "node dist/scripts/session-stand.js",
+    "verify-session": "node dist/scripts/verify-session.js"
   },
   "devDependencies": {
     "typescript": "^5",

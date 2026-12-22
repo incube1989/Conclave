@@ -668,6 +668,19 @@ export function createDialogueContext(
 export function runDialogueServer(opts: DialogueRunOptions): void {
   const controller = new AbortController();
   const ctx = createDialogueContext(opts, controller.signal);
+  // ARCH-003.3: record the MCP process's own pid/ppid so the stand can tell the
+  // model-turn end, the client-process end and the MCP-process end apart. This
+  // is a sanitized start event (numbers only, no argv/env); verifiers that look
+  // for send/inbox events simply ignore it.
+  ctx.logEvent({
+    ts: ctx.now().toISOString(),
+    event: 'start',
+    profile: ctx.profile,
+    session_id: ctx.sessionId,
+    run_id: ctx.runId,
+    pid: process.pid,
+    ppid: process.ppid,
+  });
   const handle = createDialogueHandler(ctx);
   serveStdio({
     handle,
