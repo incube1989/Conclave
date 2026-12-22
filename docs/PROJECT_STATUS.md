@@ -7,13 +7,13 @@
 
 ## 1. Где мы сейчас
 
-Репозиторий инициализирован как Node + TypeScript проект. Диагностический код первого среза (ARCH-003.1) готов: stdio MCP-сервер `conclave` с инструментом `brief` и изолированные проверки S1–S5 — `PASS` (13/13) на macOS arm64 / Node 24.22.0. Движок `src do` подтверждён — **OpenCode v2.0.27** (SourceCraft CLI 0.0.136). Стенд S6 (`.conclave-local/s6-experiment/`) подготовлен; живой прогон выполняет владелец. Эксперименты POC по-прежнему `NOT RUN`.
+Первый срез **ARCH-003.1 принят** (`ACCEPTED`): stdio MCP-сервер `conclave` с инструментом `brief`; проверки S1–S5 — `PASS` (14/14), живой прогон **S6 — `PASS`** на macOS arm64 (Node 24.22.0, `src` 0.0.136, OpenCode 2.0.27, профиль B). Эксперименты POC по-прежнему `NOT RUN`.
 
 | Область | Состояние |
 |---|---|
 | Архитектура | Предложена, ожидает согласования заказчика (ARCH-001) |
 | Стек | Предложен, ADR-01…06 (см. [`Specs/TECHNOLOGY_STACK.md`](../Specs/TECHNOLOGY_STACK.md)) |
-| Код Conclave | Продуктовый не начат; диагностический код ARCH-003.1 готов (S1–S5 `PASS`) |
+| Код Conclave | Продуктовый не начат; диагностический код ARCH-003.1 принят (S1–S5 + S6 `PASS`) |
 | Диагностика (POC) | `NOT RUN` |
 | Приёмочные тесты (TC) | `NOT RUN` |
 
@@ -43,7 +43,7 @@
 | POC-08 | Ресурсы и экономика (0/1/3 активных) | NOT RUN |
 | POC-09 | Повреждение последовательности доставки | NOT RUN |
 
-Первый срез: [`Tasks/ARCH-003.1_SOURCECRAFT_MCP_PROBE.md`](../Tasks/ARCH-003.1_SOURCECRAFT_MCP_PROBE.md) — статус `READY_FOR_LIVE_CHECK` (S1–S5 `PASS` 13/13 на macOS arm64 / Node 24.22.0; стенд S6 подготовлен; S6 `NOT RUN`, Windows `NOT RUN`). Результат — [`Reports/ARCH-003.1-RESULT.md`](../Reports/ARCH-003.1-RESULT.md).
+Первый срез: [`Tasks/ARCH-003.1_SOURCECRAFT_MCP_PROBE.md`](../Tasks/ARCH-003.1_SOURCECRAFT_MCP_PROBE.md) — статус `ACCEPTED` (S1–S5 `PASS` 14/14; S6 `PASS` на macOS arm64 / `src` 0.0.136 / OpenCode 2.0.27 / профиль B; Windows `NOT RUN`). Результат — [`Reports/ARCH-003.1-RESULT.md`](../Reports/ARCH-003.1-RESULT.md).
 
 ## 4. Приёмочные тесты
 
@@ -51,8 +51,8 @@
 
 ## 5. Следующий шаг
 
-1. Владельцу выполнить живой прогон S6 по [`Reports/ARCH-003.1-RESULT.md`](../Reports/ARCH-003.1-RESULT.md): новый сеанс `src do` с профилем B и сверка `session_id` + SHA-256(`nonce`).
-2. По результату S6 — отдельное ТЗ на обмен вопрос/ответ двух независимых клиентов через общую комнату.
+1. Подготовить отдельное ТЗ на обмен вопрос/ответ двух независимых клиентов через общую комнату (следующий срез после принятого ARCH-003.1).
+2. POC-02/TC-02 остаются `NOT RUN`: успешный S6 их не закрывает (нужны двусторонний MCP, wake/resume, нативные субагенты).
 
 ## 6. Открытые решения
 

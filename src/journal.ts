@@ -114,9 +114,15 @@ export function verifyCall(
       sawProfileMismatch = true;
       continue;
     }
-    if (options.since !== undefined && typeof record.ts === 'string' && record.ts < options.since) {
-      sawStale = true;
-      continue;
+    if (options.since !== undefined && typeof record.ts === 'string') {
+      // Compare numeric time, not ISO strings: second- and millisecond-precision
+      // timestamps in the same second must not be treated as out of order.
+      const recordMs = Date.parse(record.ts);
+      const sinceMs = Date.parse(options.since);
+      if (Number.isFinite(recordMs) && Number.isFinite(sinceMs) && recordMs < sinceMs) {
+        sawStale = true;
+        continue;
+      }
     }
     return { ok: true, reason: 'match' };
   }

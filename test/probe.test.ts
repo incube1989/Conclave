@@ -309,6 +309,49 @@ test('S4f: verify rejects records older than --since (no stale S6 credit)', () =
   }
 });
 
+test('S4g: verify compares timestamps numerically across s/ms precision', () => {
+  const dir = tmpDir('conclave-s4g-');
+  try {
+    // Record written with millisecond precision; marker with second precision.
+    const nonceMs = 'c'.repeat(32);
+    appendJournal(dir, {
+      ts: '2026-12-22T07:33:16.049Z',
+      session_id: 'sess-g-ms',
+      profile: 'B',
+      method: 'tools/call',
+      tool: 'brief',
+      result: 'ok',
+      nonce_sha256: sha256Hex(nonceMs),
+    });
+    // Same second, marker without milliseconds -> must NOT be stale.
+    assert.equal(verifyCall(dir, 'sess-g-ms', nonceMs, { since: '2026-12-22T07:33:16Z' }).ok, true);
+    // Marker one second earlier -> match.
+    assert.equal(verifyCall(dir, 'sess-g-ms', nonceMs, { since: '2026-12-22T07:33:15Z' }).ok, true);
+    // Marker one second later -> stale.
+    const staleMs = verifyCall(dir, 'sess-g-ms', nonceMs, { since: '2026-12-22T07:33:17Z' });
+    assert.equal(staleMs.ok, false);
+    assert.equal(staleMs.reason, 'stale_record');
+
+    // Reverse precision: record with second precision, marker with milliseconds.
+    const nonceS = 'd'.repeat(32);
+    appendJournal(dir, {
+      ts: '2026-12-22T07:34:00Z',
+      session_id: 'sess-g-s',
+      profile: 'B',
+      method: 'tools/call',
+      tool: 'brief',
+      result: 'ok',
+      nonce_sha256: sha256Hex(nonceS),
+    });
+    assert.equal(verifyCall(dir, 'sess-g-s', nonceS, { since: '2026-12-22T07:33:59.500Z' }).ok, true);
+    const staleS = verifyCall(dir, 'sess-g-s', nonceS, { since: '2026-12-22T07:34:00.500Z' });
+    assert.equal(staleS.ok, false);
+    assert.equal(staleS.reason, 'stale_record');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('S5a: stdout carries protocol only (no log pollution)', { timeout: 15000 }, async () => {
   const dir = tmpDir('conclave-s5a-');
   const client = new Client(makeEnv('B', dir), undefined);
