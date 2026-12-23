@@ -1,5 +1,8 @@
 # ROADMAP · Дорожная карта Conclave
 
+> **Решение PO 23.12.2026:** отдельный полноценный UI исключён. A6 — API snapshot/history/SSE и контрактные тесты; UI A6/C1–C4 — модуль Demiurge. После D3 добавить refs и обратный поиск, совместную приёмку и независимость от UI. Текущий Spike не расширяется. См. [DEMIURGE_INTEGRATION.md](../Specs/DEMIURGE_INTEGRATION.md).
+
+
 Обновлено: 2026-12-21 · Источник истины: [`Specs/IMPLEMENTATION_PLAN.md`](../Specs/IMPLEMENTATION_PLAN.md) и [`Specs/POC_PLAN.md`](../Specs/POC_PLAN.md)
 
 ## 1. Уровни готовности
@@ -42,6 +45,6 @@
 
 ## 4. Срезы реализации после D3
 
-A1 (пакет и процесс) → A2 (миграция, workspace/pid/sid/grant) → A3 (канал, send, reply) → A4 (MCP-инструменты) → A5 (адаптеры) → A6 (страница ветки) → B1–B4 (адресация, лимиты, wake, восстановление) → C1–C4 (каналы, UI, ссылки, журнал) → R1 (чистая установка и релизная проверка).
+A1 (пакет и процесс) → A2 (миграция, workspace/pid/sid/grant) → A3 (канал, send, reply) → A4 (MCP-инструменты) → A5 (адаптеры) → A6 (API ветки, UI в Demiurge) → B1–B4 (адресация, лимиты, wake, восстановление) → C1–C4 (каналы, UI, ссылки, журнал) → R1 (чистая установка и релизная проверка).
 
 Детали и условия завершения каждого среза — в [`Specs/IMPLEMENTATION_PLAN.md`](../Specs/IMPLEMENTATION_PLAN.md).
