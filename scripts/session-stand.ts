@@ -111,6 +111,8 @@ const DEFAULT_TIMEOUT_MS = 180_000;
 const DEFAULT_PAUSE_MS = 5_000;
 /** Grace period before SIGKILL when stopping children. */
 const KILL_GRACE_MS = 3_000;
+/** FIX-01: per-profile preflight timeout for the private-server MCP warm-up. */
+const PREFLIGHT_TIMEOUT_MS = 30_000;
 /** Strict run_id: no separators, no traversal. */
 const RUN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
@@ -234,14 +236,17 @@ function profileEnv(profile: 'A' | 'B', meta: RunMeta): Record<string, string> {
 }
 
 function opencodeConfig(meta: RunMeta, profile: 'A' | 'B'): Record<string, unknown> {
+  // FIX-01: the CANONICAL OpenCode project schema is `mcp.servers.<name>` (as
+  // written by `src code -- mcp add`), not the legacy `mcp.<name>`.
   return {
     $schema: 'https://opencode.ai/config.json',
     mcp: {
-      conclave: {
-        type: 'local',
-        command: [meta.node, meta.dialogue_entry],
-        environment: profileEnv(profile, meta),
-        enabled: true,
+      servers: {
+        conclave: {
+          type: 'local',
+          command: [meta.node, meta.dialogue_entry],
+          environment: profileEnv(profile, meta),
+        },
       },
     },
   };
@@ -305,9 +310,17 @@ function taskA2(meta: RunMeta): string {
   ].join('\n');
 }
 
-/** The confirmed wrapper/opencode command shape. */
-function cliArgs(sessionId: string | null, fork: boolean, task: string): string[] {
+/**
+ * The confirmed wrapper/opencode command shape. FIX-01: when a warmed private
+ * server URL is supplied, the client is pinned to it via `--server` so the model
+ * runs in the server's workspace (profile cwd) WITH the registered MCP — the
+ * background-service default does not register the project MCP.
+ */
+function cliArgs(sessionId: string | null, fork: boolean, task: string, serverUrl: string | null): string[] {
   const args = ['code', '--skip-update', '--', 'run', '--format', 'json'];
+  if (serverUrl !== null) {
+    args.push('--server', serverUrl);
+  }
   if (sessionId !== null) {
     args.push('--session', sessionId);
   }
@@ -470,7 +483,15 @@ function spawnCapture(
       env[key] = value;
     }
   }
-  const child = spawn(command, [...args], { cwd, stdio: ['ignore', 'pipe', 'pipe'], env });
+  // detached: the client runs in its OWN process group so a CLI that spawns its
+  // own children (the `opencode` server behind `src code --`) can be killed as a
+  // tree, never leaving an orphaned server behind.
+  const child = spawn(command, [...args], {
+    cwd,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env,
+    detached: true,
+  });
   activeChildren.add(child);
   const sampler = new ProcessSampler({
     label,
@@ -505,23 +526,176 @@ function spawnCapture(
   return handle;
 }
 
+/**
+ * Signal a spawned CLI's WHOLE process group (negative pid), so any child the CLI
+ * itself spawned (e.g. the `opencode` server behind `src code --`) is stopped
+ * too. Falls back to signalling the single process when it is not a group leader.
+ */
+function signalTree(child: ChildProcess, signal: NodeJS.Signals): void {
+  if (child.pid !== undefined) {
+    try {
+      process.kill(-child.pid, signal);
+      return;
+    } catch {
+      /* not a group leader or already gone */
+    }
+  }
+  try {
+    child.kill(signal);
+  } catch {
+    /* already gone */
+  }
+}
+
 function stopChildren(): void {
   for (const child of activeChildren) {
-    try {
-      child.kill('SIGTERM');
-    } catch {
-      /* already gone */
-    }
+    signalTree(child, 'SIGTERM');
   }
   setTimeout(() => {
     for (const child of activeChildren) {
-      try {
-        child.kill('SIGKILL');
-      } catch {
-        /* already gone */
-      }
+      signalTree(child, 'SIGKILL');
     }
   }, KILL_GRACE_MS).unref();
+}
+
+interface WarmedServer {
+  readonly profile: 'A' | 'B';
+  readonly url: string;
+  readonly password: string;
+  readonly child: ChildProcess;
+}
+
+/** The outcome of one per-profile MCP warm-up (quota-free preflight). */
+type WarmupResult =
+  | { readonly ok: true; readonly server: WarmedServer }
+  | { readonly ok: false; readonly reason: string };
+
+/** Extract the private-server URL and password from `serve` stdout. */
+function parseServeOutput(out: string): { url: string; password: string } | null {
+  const url = /server listening on (http:\/\/\S+)/.exec(out)?.[1];
+  const password = /server password (\S+)/.exec(out)?.[1];
+  if (url === undefined || password === undefined) {
+    return null;
+  }
+  return { url, password };
+}
+
+/** A running private server plus its captured stdout and spawn-error slot. */
+interface PrivateServer {
+  readonly child: ChildProcess;
+  readonly read: () => string;
+  readonly spawnError: () => string | null;
+}
+
+function killServer(child: ChildProcess): void {
+  signalTree(child, 'SIGKILL');
+}
+
+/**
+ * FIX-01 · Start a PRIVATE OpenCode server rooted at `cwd` (isolated from the
+ * shared background service) and stream its stdout so the URL/password can be
+ * read once it is listening. A spawn error (e.g. a missing executable) is
+ * captured so the caller can fail fast instead of waiting out the timeout.
+ */
+function spawnPrivateServer(srcBin: string, cwd: string): PrivateServer {
+  const child = spawn(srcBin, ['code', '--skip-update', '--', 'serve', '--port', '0'], {
+    cwd,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env },
+    detached: true,
+  });
+  activeChildren.add(child);
+  let out = '';
+  let spawnError: string | null = null;
+  child.stdout?.setEncoding('utf8');
+  child.stderr?.setEncoding('utf8');
+  child.stdout?.on('data', (chunk: string) => {
+    out += chunk;
+  });
+  child.stderr?.on('data', () => {
+    /* discarded */
+  });
+  child.on('error', (error) => {
+    spawnError = error.message;
+    activeChildren.delete(child);
+  });
+  child.on('exit', () => {
+    activeChildren.delete(child);
+  });
+  return { child, read: () => out, spawnError: () => spawnError };
+}
+
+/**
+ * FIX-01 · Warm up a private server for one profile and FORCE the project MCP to
+ * register. The OpenCode server does NOT populate its MCP registry from the
+ * project `opencode.json` until a location reload (reproduced in
+ * ARCH-003.3-FIX-01: before reload `/api/mcp` is empty; after reload `conclave`
+ * is `connected`). Quota-free; returns a TYPED failure (never a false success)
+ * on a spawn error, a missing URL, or an unregistered server, so the caller can
+ * fail fast WITHOUT spending model quota. It confirms only that the CLIENT
+ * registered the MCP server for this workspace; it never claims model
+ * availability.
+ */
+async function warmupServer(
+  srcBin: string,
+  meta: RunMeta,
+  profile: 'A' | 'B',
+  timeoutMs: number,
+): Promise<WarmupResult> {
+  const cwd = profile === 'A' ? meta.cwd_a : meta.cwd_b;
+  const server = spawnPrivateServer(srcBin, cwd);
+  const deadline = Date.now() + timeoutMs;
+  let info = parseServeOutput(server.read());
+  while (
+    info === null &&
+    Date.now() < deadline &&
+    server.spawnError() === null &&
+    server.child.exitCode === null
+  ) {
+    await sleep(200);
+    info = parseServeOutput(server.read());
+  }
+  if (info === null) {
+    killServer(server.child);
+    const err = server.spawnError();
+    if (err !== null) {
+      return { ok: false, reason: `spawn failed: ${err}` };
+    }
+    return { ok: false, reason: 'the private server did not report its URL before the timeout' };
+  }
+  const env = { OPENCODE_PASSWORD: info.password };
+  const api = async (args: string[]): Promise<string> => {
+    const h = spawnCapture(
+      srcBin,
+      ['code', '--skip-update', '--', 'api', '--server', info.url, ...args],
+      cwd,
+      `api-${profile}`,
+      env,
+    );
+    const res = await h.done;
+    h.sampler.finish(res.code, res.signal);
+    return h.stdout;
+  };
+  await api(['POST', '/api/location/reload', '--data', '{}']);
+  const listed = await api(['GET', '/api/mcp']);
+  let connected = false;
+  try {
+    const parsed = JSON.parse(listed) as { data?: Array<{ name?: string }> };
+    connected = Array.isArray(parsed.data) && parsed.data.some((s) => s.name === 'conclave');
+  } catch {
+    connected = false;
+  }
+  if (!connected) {
+    killServer(server.child);
+    return {
+      ok: false,
+      reason: 'the conclave MCP server was not registered after a location reload',
+    };
+  }
+  return {
+    ok: true,
+    server: { profile, url: info.url, password: info.password, child: server.child },
+  };
 }
 
 function sleep(ms: number): Promise<void> {
@@ -770,8 +944,28 @@ async function live(
     });
   };
 
-  // R2: one monotonic deadline for the whole run.
-  const deadlineMono = startMono + meta.timeout_ms;
+  // FIX-01 preflight (quota-free): warm up a PRIVATE server per profile and force
+  // the project MCP to register BEFORE the model budget window. The background
+  // service default never registers the project MCP (proven in ARCH-003.3-FIX-01:
+  // `/api/mcp` is empty until `POST /api/location/reload`). Any failure fails
+  // fast here, without spending model quota.
+  const warmed: WarmedServer[] = [];
+  mark('preflight_start');
+  const warmA = await warmupServer(srcBin, meta, 'A', PREFLIGHT_TIMEOUT_MS);
+  if (warmA.ok) {
+    warmed.push(warmA.server);
+  }
+  const warmB: WarmupResult = warmA.ok
+    ? await warmupServer(srcBin, meta, 'B', PREFLIGHT_TIMEOUT_MS)
+    : { ok: false, reason: 'profile A did not register the MCP (B not attempted)' };
+  if (warmB.ok) {
+    warmed.push(warmB.server);
+  }
+  mark('preflight_end');
+
+  // R2: one monotonic deadline for the quota-spending run. The quota-free
+  // preflight above is deliberately OUTSIDE the model budget.
+  const deadlineMono = performance.now() + meta.timeout_ms;
   const remainingMs = (): number => deadlineMono - performance.now();
   let cancelled = false;
   const canSpawn = (): boolean => !cancelled && remainingMs() > 0;
@@ -794,6 +988,9 @@ async function live(
     readonly labelViolation?: string | undefined;
   }): number => {
     clearTimeout(budgetTimer);
+    for (const w of warmed) {
+      killServer(w.child);
+    }
     // R4.3: room label hygiene is enforced CENTRALLY on EVERY normal termination,
     // whatever the stop reason — no early return can bypass it. A leaked memory
     // label is scrubbed and recorded as an anonymized violation; a cleanup that
@@ -851,6 +1048,28 @@ async function live(
 
   const emptyStreams = { a1Id: '', a2Id: '', bId: '' };
 
+  // FIX-01 fail-fast: an unregistered MCP server is a quota-free abort. The
+  // message distinguishes a spawn error (e.g. a missing executable) from a
+  // server that started but was never registered by the client.
+  if (!warmA.ok) {
+    return finish({
+      streams: emptyStreams,
+      exits: { a1: null, b: null, a2: null },
+      a2Stdout: '',
+      budgetExceeded: false,
+      aborted: `MCP preflight failed: profile A: ${warmA.reason}`,
+    });
+  }
+  if (!warmB.ok) {
+    return finish({
+      streams: emptyStreams,
+      exits: { a1: null, b: null, a2: null },
+      a2Stdout: '',
+      budgetExceeded: false,
+      aborted: `MCP preflight failed: profile B: ${warmB.reason}`,
+    });
+  }
+
   // --- A1 ---
   if (!canSpawn()) {
     return finish({
@@ -861,7 +1080,7 @@ async function live(
       aborted: 'budget exceeded before A1',
     });
   }
-  const a1 = spawnCapture(srcBin, cliArgs(null, false, taskA1(meta, labels.label1, labels.label2)), meta.cwd_a, 'A1');
+  const a1 = spawnCapture(srcBin, cliArgs(null, false, taskA1(meta, labels.label1, labels.label2), warmA.server.url), meta.cwd_a, 'A1', { OPENCODE_PASSWORD: warmA.server.password });
   mark('a1_spawn');
   const a1res = await a1.done;
   clients.push(a1.sampler.finish(a1res.code, a1res.signal));
@@ -905,7 +1124,7 @@ async function live(
   }
 
   // --- B: independent answer (B does not start A) ---
-  const b = spawnCapture(srcBin, cliArgs(null, false, taskB(meta, labels.label3)), meta.cwd_b, 'B');
+  const b = spawnCapture(srcBin, cliArgs(null, false, taskB(meta, labels.label3), warmB.server.url), meta.cwd_b, 'B', { OPENCODE_PASSWORD: warmB.server.password });
   mark('b_spawn');
   const bres = await b.done;
   clients.push(b.sampler.finish(bres.code, bres.signal));
@@ -964,7 +1183,7 @@ async function live(
   const a2Extra = a2Mode === 'last' ? { CONCLAVE_STUB_PICK_LAST: '1' } : undefined;
   const a2Session = a2Mode === 'new' || a2Mode === 'last' ? null : a1Id;
   const a2Fork = a2Mode === 'fork';
-  const a2 = spawnCapture(srcBin, cliArgs(a2Session, a2Fork, taskA2(meta)), meta.cwd_a, 'A2', a2Extra);
+  const a2 = spawnCapture(srcBin, cliArgs(a2Session, a2Fork, taskA2(meta), warmA.server.url), meta.cwd_a, 'A2', { ...(a2Extra ?? {}), OPENCODE_PASSWORD: warmA.server.password });
   mark('a2_spawn');
   const a2res = await a2.done;
   clients.push(a2.sampler.finish(a2res.code, a2res.signal));

@@ -25,14 +25,20 @@
  */
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import path from 'node:path';
 import { initializeClient, StdioClient, type RpcMessage } from '../src/stdio-client.js';
 
+interface ConclaveServerConfig {
+  readonly command?: readonly string[];
+  readonly environment?: Record<string, string>;
+}
+
 interface OpenCodeConfig {
+  /** FIX-01: the CANONICAL OpenCode schema is `mcp.servers.<name>`. */
   readonly mcp?: {
-    readonly conclave?: {
-      readonly command?: readonly string[];
-      readonly environment?: Record<string, string>;
+    readonly servers?: {
+      readonly conclave?: ConclaveServerConfig;
     };
   };
 }
@@ -169,6 +175,98 @@ function emit(event: Record<string, unknown>): void {
   process.stdout.write(JSON.stringify(event) + '\n');
 }
 
+/**
+ * FIX-01 · Emit the external stream id. With CONCLAVE_STUB_EVENT_FORMAT=opencode
+ * it is carried on a REAL `step_start` event (`sessionID`), matching the observed
+ * OpenCode `--format json` shape; otherwise the synthetic `stream` envelope.
+ */
+function emitStream(id: string, role: string): void {
+  if (process.env['CONCLAVE_STUB_EVENT_FORMAT'] === 'opencode') {
+    emit({ type: 'step_start', timestamp: new Date().toISOString(), sessionID: id, part: { type: 'step-start' } });
+    return;
+  }
+  emit({ type: 'stream', stream_id: id, role });
+}
+
+/** Positional args of an `api` invocation (method, path), skipping flag values. */
+function apiPositionals(argv: readonly string[]): string[] {
+  const valueFlags = new Set(['--server', '--data', '-d', '--header', '-H', '--param']);
+  const out: string[] = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === undefined) {
+      continue;
+    }
+    if (valueFlags.has(a)) {
+      i += 1;
+      continue;
+    }
+    if (a.startsWith('-')) {
+      continue;
+    }
+    out.push(a);
+  }
+  return out;
+}
+
+/**
+ * FIX-01 fixture · emulate `src code -- serve` with a PRIVATE server that models
+ * the observed OpenCode behavior: `/api/mcp` is EMPTY until `/api/location/reload`
+ * is called (then `conclave` becomes connected). No model is ever involved.
+ */
+async function runServe(): Promise<void> {
+  const noMcp = process.env['CONCLAVE_STUB_NO_MCP'] === '1';
+  // FIX-01 fixture: a PARTIAL catalog — the registry is populated, but only with
+  // a FOREIGN server, so `conclave` is still not registered.
+  const foreign = process.env['CONCLAVE_STUB_MCP_FOREIGN'] === '1';
+  let reloaded = false;
+  const password = randomBytes(16).toString('hex');
+  const server = createServer((req, res) => {
+    const url = req.url ?? '';
+    res.setHeader('content-type', 'application/json');
+    if (req.method === 'GET' && url.startsWith('/api/mcp')) {
+      const data =
+        reloaded && !noMcp
+          ? [
+              foreign
+                ? { name: 'other-server', status: { status: 'connected' } }
+                : { name: 'conclave', status: { status: 'connected' } },
+            ]
+          : [];
+      res.end(JSON.stringify({ location: { directory: process.cwd() }, data }));
+      return;
+    }
+    if (req.method === 'POST' && url.startsWith('/api/location/reload')) {
+      reloaded = true;
+      res.end('{}');
+      return;
+    }
+    res.statusCode = 404;
+    res.end('{}');
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  const port = typeof addr === 'object' && addr !== null ? addr.port : 0;
+  process.stdout.write(`server listening on http://127.0.0.1:${port}\n`);
+  process.stdout.write(`server password ${password}\n`);
+  await new Promise<void>(() => {
+    /* keep the private server alive until the stand kills it */
+  });
+}
+
+/** FIX-01 fixture · emulate `src code -- api --server <url> <method> <path>`. */
+async function runApi(argv: readonly string[]): Promise<void> {
+  const serverIdx = argv.indexOf('--server');
+  const base = serverIdx >= 0 ? (argv[serverIdx + 1] ?? '') : '';
+  const dataIdx = argv.indexOf('--data');
+  const data = dataIdx >= 0 ? (argv[dataIdx + 1] ?? '') : undefined;
+  const pos = apiPositionals(argv);
+  const method = pos[0] ?? 'GET';
+  const p = pos[1] ?? '/';
+  const res = await fetch(`${base}${p}`, { method, ...(data !== undefined ? { body: data } : {}) });
+  process.stdout.write(await res.text());
+}
+
 interface Parsed {
   readonly message: string;
   readonly sessionId: string | null;
@@ -212,7 +310,7 @@ function resolveContinuation(p: Parsed): { id: string; memory: StreamMemory } {
 
 async function openClient(cwd: string): Promise<{ client: StdioClient; profile: string }> {
   const config = JSON.parse(readFileSync(path.join(cwd, 'opencode.json'), 'utf8')) as OpenCodeConfig;
-  const server = config.mcp?.conclave;
+  const server = config.mcp?.servers?.conclave;
   const command = server?.command;
   const environment = server?.environment;
   if (command === undefined || command.length === 0 || environment === undefined) {
@@ -236,7 +334,7 @@ async function runA1(cwd: string, message: string): Promise<void> {
   const label2 = marker(message, 'QUESTION_LABEL') ?? '';
   writeStream(id, { profile: 'A', memory: { label1 } });
   if (process.env['CONCLAVE_STUB_NO_STREAM_ID'] !== '1') {
-    emit({ type: 'stream', stream_id: id, role: 'A1' });
+    emitStream(id, 'A1');
   }
 
   const { client } = await openClient(cwd);
@@ -280,7 +378,7 @@ async function runB(cwd: string, message: string): Promise<void> {
       ? (latestStreamIdForProfile('A') ?? newStreamId())
       : newStreamId();
   writeStream(id, { profile: 'B', memory: {} });
-  emit({ type: 'stream', stream_id: id, role: 'B' });
+  emitStream(id, 'B');
 
   const { client } = await openClient(cwd);
   try {
@@ -326,7 +424,9 @@ async function runB(cwd: string, message: string): Promise<void> {
 async function runA2(cwd: string, p: Parsed): Promise<void> {
   const { id, memory } = resolveContinuation(p);
   writeStream(id, { profile: 'A', memory });
-  emit({ type: 'stream', stream_id: id, role: 'A2' });
+  // FIX-01 fixture: A2 reports a WRONG external stream id (identity mismatch).
+  const emitId = process.env['CONCLAVE_STUB_A2_WRONG_ID'] === '1' ? newStreamId() : id;
+  emitStream(emitId, 'A2');
 
   const { client } = await openClient(cwd);
   try {
@@ -369,6 +469,49 @@ async function runA2(cwd: string, p: Parsed): Promise<void> {
       emit({ type: 'tool_result', output: final });
     } else if (mode === 'unknown') {
       emit({ type: 'mystery_event', payload: final });
+    } else if (mode === 'opencode') {
+      // FIX-01: the REAL OpenCode `--format json` shape. A tool_use event whose
+      // output carries the tagged result AND an INTERMEDIATE untagged text event
+      // must both be IGNORED; only the FINAL assistant `text` event (`part.text`)
+      // is a confirmed source.
+      emit({
+        type: 'tool_use',
+        timestamp: new Date().toISOString(),
+        sessionID: emitId,
+        part: {
+          type: 'tool',
+          tool: 'brief',
+          sessionID: emitId,
+          messageID: 'm0',
+          state: { status: 'completed', input: {}, output: JSON.stringify(final) },
+        },
+      });
+      emit({
+        type: 'text',
+        timestamp: new Date().toISOString(),
+        sessionID: emitId,
+        part: { type: 'text', text: 'Промежуточный текст без JSON.', messageID: 'm0' },
+      });
+      emit({
+        type: 'text',
+        timestamp: new Date().toISOString(),
+        sessionID: emitId,
+        part: { type: 'text', text: JSON.stringify(final), messageID: 'm1' },
+      });
+    } else if (mode === 'opencode_error') {
+      // FIX-01: a valid final text, then an explicit error marker after it.
+      emit({
+        type: 'text',
+        timestamp: new Date().toISOString(),
+        sessionID: emitId,
+        part: { type: 'text', text: JSON.stringify(final), messageID: 'm1' },
+      });
+      emit({
+        type: 'text',
+        timestamp: new Date().toISOString(),
+        sessionID: emitId,
+        part: { type: 'text', text: 'TIMEOUT', messageID: 'm2' },
+      });
     } else {
       emit(final);
     }
@@ -380,6 +523,17 @@ async function runA2(cwd: string, p: Parsed): Promise<void> {
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
+  const sepIdx = argv.indexOf('--');
+  const oc = sepIdx >= 0 ? argv.slice(sepIdx + 1) : argv;
+  // FIX-01: emulate the private-server warm-up path used by the stand.
+  if (oc[0] === 'serve') {
+    await runServe();
+    return;
+  }
+  if (oc[0] === 'api') {
+    await runApi(oc.slice(1));
+    return;
+  }
   const p = parseArgs(argv);
   const cwd = process.cwd();
 

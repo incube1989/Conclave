@@ -224,6 +224,35 @@ test('classifyA2Result (R3/R3.1): only a CONFIRMED tagged answer is accepted', (
   assert.equal(parsed?.label1Sha256, L1_SHA);
 });
 
+test('classifyA2Result (FIX-01): the REAL OpenCode text/tool_use event shape', () => {
+  const good = JSON.stringify({ conclave_final: true, question_mid: 'm1', answer_mid: 'm2', label1: L1, label2: L2, label3: L3, conclusion: 'ok' });
+  const textEvent = (text: string, sessionID = 'ses-x'): string =>
+    JSON.stringify({ type: 'text', timestamp: '2026-12-22T10:00:00.000Z', sessionID, part: { type: 'text', text, messageID: 'm1' } });
+  const toolEvent = (output: unknown, sessionID = 'ses-x'): string =>
+    JSON.stringify({
+      type: 'tool_use',
+      timestamp: '2026-12-22T10:00:00.000Z',
+      sessionID,
+      part: { type: 'tool', tool: 'brief', sessionID, state: { status: 'completed', input: {}, output } },
+    });
+
+  // The final assistant `text` event carries the tagged result in `part.text`.
+  assert.equal(classifyA2Result(textEvent(good)).kind, 'ok');
+  // An INTERMEDIATE untagged text event does not disturb the final one.
+  assert.equal(classifyA2Result(`${textEvent('Промежуточный текст без JSON.')}\n${textEvent(good)}`).kind, 'ok');
+  // A tagged result ONLY inside a `tool_use` output is NOT confirmed.
+  assert.equal(classifyA2Result(toolEvent(good)).kind, 'unknown');
+  // A `tool_use` output alongside the final text is ignored; the text wins.
+  assert.equal(classifyA2Result(`${toolEvent(good)}\n${textEvent(good)}`).kind, 'ok');
+  // An explicit error marker AFTER a valid final text excludes PASS.
+  assert.equal(classifyA2Result(`${textEvent(good)}\n${textEvent('TIMEOUT')}`).kind, 'error');
+  // The external stream id is read from the real `sessionID` field.
+  assert.equal(extractStreamId(textEvent(good, 'sess-1')).id, 'sess-1');
+  const ambiguous = extractStreamId(`${textEvent(good, 'sess-1')}\n${textEvent(good, 'sess-2')}`);
+  assert.equal(ambiguous.id, null);
+  assert.equal(ambiguous.ambiguous, true);
+});
+
 test('textContainsRawLabel (R4.2/R6.2): raw label detected regardless of surroundings', () => {
   const label = L1;
   assert.equal(textContainsRawLabel(label, label), true, 'bare');

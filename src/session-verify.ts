@@ -214,15 +214,17 @@ function parseTaggedResult(obj: Record<string, unknown>): A2FinalResult | null {
  *   3. an envelope whose `type` is in the POSITIVE allow-list below carries the
  *      tagged result as a JSON string inside a text-like field.
  *
- * `ANSWER_ENVELOPE_TYPES` holds the SYNTHETIC test-stub envelope (`message`). It
- * is kept deliberately separate from the real OpenCode schema, which is NOT yet
- * confirmed — we do NOT invent it. Until it is confirmed, any other envelope type
- * is NOT a source; a tagged result buried there yields INCONCLUSIVE.
+ * `ANSWER_ENVELOPE_TYPES` holds the CONFIRMED final-answer envelope types:
+ *   - `message` — the SYNTHETIC test-stub envelope (top-level text field);
+ *   - `text`    — the REAL OpenCode `--format json` assistant-text event, whose
+ *                 assistant text sits in `part.text` (observed in ARCH-003.3 S4).
+ * Every other envelope type (`tool_use`, `reasoning`, `step_start`, `step_finish`,
+ * …) is NOT a source; a tagged result buried there yields INCONCLUSIVE.
  *
  * An explicit non-assistant role (`tool`/`system`/`user`) is NEVER the
  * assistant's final answer, whatever the envelope type.
  */
-const ANSWER_ENVELOPE_TYPES: ReadonlySet<string> = new Set(['message']);
+const ANSWER_ENVELOPE_TYPES: ReadonlySet<string> = new Set(['message', 'text']);
 /** Envelope roles that are never the assistant's final answer (R3.2). */
 const NON_ASSISTANT_ROLES: ReadonlySet<string> = new Set(['tool', 'system', 'user']);
 /** Text-like fields that may carry a JSON-encoded tagged result (R3.1). */
@@ -304,17 +306,28 @@ function extractLineCandidates(parsed: unknown, depth = 0): LineCandidates {
     if (typeof type !== 'string' || !ANSWER_ENVELOPE_TYPES.has(type.toLowerCase())) {
       return { candidates: [], unconfirmed: containsTagged(parsed) };
     }
-    // Allowed envelope: the tagged result must sit in a text-like field.
-    const candidates: A2FinalResult[] = [];
+    // Allowed envelope: the tagged result must sit in a text-like carrier —
+    // either a top-level text field (synthetic `message`) or `part.text`
+    // (real OpenCode `text` event). `part.state.output` (tool output) is never a
+    // carrier because `tool_use` is not an allowed envelope type.
+    const carriers: string[] = [];
     for (const key of TEXT_FIELD_KEYS) {
       const value = parsed[key];
       if (typeof value === 'string') {
-        const inner = tryParseJson(value);
-        if (isRecord(inner)) {
-          const tagged = parseTaggedResult(inner);
-          if (tagged !== null) {
-            candidates.push(tagged);
-          }
+        carriers.push(value);
+      }
+    }
+    const part = parsed['part'];
+    if (isRecord(part) && typeof part['text'] === 'string') {
+      carriers.push(part['text']);
+    }
+    const candidates: A2FinalResult[] = [];
+    for (const carrier of carriers) {
+      const inner = tryParseJson(carrier);
+      if (isRecord(inner)) {
+        const tagged = parseTaggedResult(inner);
+        if (tagged !== null) {
+          candidates.push(tagged);
         }
       }
     }

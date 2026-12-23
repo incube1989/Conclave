@@ -606,6 +606,115 @@ test('T6: a non-zero A2 exit is FAIL', { timeout: 60000 }, () => {
   }
 });
 
+test('FIX-01: the REAL OpenCode text/tool_use format still PASSes', { timeout: 60000 }, () => {
+  const base = tmpDir('conclave-fix01-opencode-');
+  const standRoot = path.join(base, 'stand');
+  const streams = path.join(base, 'streams');
+  mkdirSync(standRoot, { recursive: true });
+  const wrapper = makeWrapper(base);
+  const env = {
+    CONCLAVE_STUB_STREAM_DIR: streams,
+    CONCLAVE_STUB_EVENT_FORMAT: 'opencode',
+    CONCLAVE_STUB_FINAL_MODE: 'opencode',
+  };
+  try {
+    assert.equal(runStand(standRoot, ['--prepare', '--run-id', 'oc', '--pause-ms', '20', '--timeout-ms', '30000'], env).status, 0);
+    const live = runStand(standRoot, ['--live', '--run-id', 'oc', '--src', wrapper], env);
+    assert.equal(live.status, 0, live.stdout + live.stderr);
+    assert.equal(runStand(standRoot, ['--verify', '--run-id', 'oc'], env).status, 0);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('FIX-01: a real-format error after the final text is FAIL', { timeout: 60000 }, () => {
+  const base = tmpDir('conclave-fix01-err-');
+  const standRoot = path.join(base, 'stand');
+  const streams = path.join(base, 'streams');
+  mkdirSync(standRoot, { recursive: true });
+  const wrapper = makeWrapper(base);
+  const env = {
+    CONCLAVE_STUB_STREAM_DIR: streams,
+    CONCLAVE_STUB_EVENT_FORMAT: 'opencode',
+    CONCLAVE_STUB_FINAL_MODE: 'opencode_error',
+  };
+  try {
+    assert.equal(runStand(standRoot, ['--prepare', '--run-id', 'ocerr', '--pause-ms', '20', '--timeout-ms', '30000'], env).status, 0);
+    const live = runStand(standRoot, ['--live', '--run-id', 'ocerr', '--src', wrapper], env);
+    assert.equal(live.status, 1, live.stdout + live.stderr);
+    assert.equal(runStand(standRoot, ['--verify', '--run-id', 'ocerr'], env).status, 1);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('FIX-01: a wrong A2 external stream id is FAIL', { timeout: 60000 }, () => {
+  const base = tmpDir('conclave-fix01-wrongid-');
+  const standRoot = path.join(base, 'stand');
+  const streams = path.join(base, 'streams');
+  mkdirSync(standRoot, { recursive: true });
+  const wrapper = makeWrapper(base);
+  const env = {
+    CONCLAVE_STUB_STREAM_DIR: streams,
+    CONCLAVE_STUB_EVENT_FORMAT: 'opencode',
+    CONCLAVE_STUB_FINAL_MODE: 'opencode',
+    CONCLAVE_STUB_A2_WRONG_ID: '1',
+  };
+  try {
+    assert.equal(runStand(standRoot, ['--prepare', '--run-id', 'ocid', '--pause-ms', '20', '--timeout-ms', '30000'], env).status, 0);
+    const live = runStand(standRoot, ['--live', '--run-id', 'ocid', '--src', wrapper], env);
+    assert.equal(live.status, 1, live.stdout + live.stderr);
+    assert.equal(runStand(standRoot, ['--verify', '--run-id', 'ocid'], env).status, 1);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('FIX-01: a missing MCP registration fails fast without spending quota', { timeout: 60000 }, () => {
+  const base = tmpDir('conclave-fix01-nomcp-');
+  const standRoot = path.join(base, 'stand');
+  const streams = path.join(base, 'streams');
+  const counter = path.join(base, 'counter.txt');
+  mkdirSync(standRoot, { recursive: true });
+  const wrapper = makeWrapper(base);
+  const env = { CONCLAVE_STUB_STREAM_DIR: streams, CONCLAVE_STUB_COUNTER: counter, CONCLAVE_STUB_NO_MCP: '1' };
+  try {
+    assert.equal(runStand(standRoot, ['--prepare', '--run-id', 'nomcp', '--pause-ms', '20', '--timeout-ms', '30000'], env).status, 0);
+    const live = runStand(standRoot, ['--live', '--run-id', 'nomcp', '--src', wrapper], env);
+    assert.notEqual(live.status, 0, live.stdout + live.stderr);
+    assert.deepEqual(launches(counter), [], 'no model quota after a missing MCP registration');
+    const evidence = JSON.parse(
+      readFileSync(path.join(standRoot, 'nomcp', 'out', 'evidence.json'), 'utf8'),
+    ) as { aborted?: string };
+    assert.match(String(evidence.aborted), /MCP preflight failed/);
+    assert.equal(runStand(standRoot, ['--verify', '--run-id', 'nomcp'], env).status !== 0, true);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('FIX-01: a partial (foreign-only) MCP catalog fails fast', { timeout: 60000 }, () => {
+  const base = tmpDir('conclave-fix01-foreign-');
+  const standRoot = path.join(base, 'stand');
+  const streams = path.join(base, 'streams');
+  const counter = path.join(base, 'counter.txt');
+  mkdirSync(standRoot, { recursive: true });
+  const wrapper = makeWrapper(base);
+  const env = { CONCLAVE_STUB_STREAM_DIR: streams, CONCLAVE_STUB_COUNTER: counter, CONCLAVE_STUB_MCP_FOREIGN: '1' };
+  try {
+    assert.equal(runStand(standRoot, ['--prepare', '--run-id', 'foreign', '--pause-ms', '20', '--timeout-ms', '30000'], env).status, 0);
+    const live = runStand(standRoot, ['--live', '--run-id', 'foreign', '--src', wrapper], env);
+    assert.notEqual(live.status, 0, live.stdout + live.stderr);
+    assert.deepEqual(launches(counter), [], 'no model quota when only a foreign server is registered');
+    const evidence = JSON.parse(
+      readFileSync(path.join(standRoot, 'foreign', 'out', 'evidence.json'), 'utf8'),
+    ) as { aborted?: string };
+    assert.match(String(evidence.aborted), /MCP preflight failed/);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
 test('T1: --clean refuses a traversal id and keeps the sentinel', () => {
   const base = tmpDir('conclave-session-clean-');
   const standRoot = path.join(base, 'stand');
