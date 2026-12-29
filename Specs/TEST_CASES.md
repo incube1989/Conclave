@@ -1,5 +1,7 @@
 # Conclave — Acceptance Test Cases v0.2
 
+> **R3 technical alignment (29.12.2026):** [ответ Conclave](DEMIURGE_R3_TECHNICAL_RESPONSE.md) уточняет прежние технические контракты; D3 не выдан.
+
 > **PO ADR-16–18 (29.12.2026):** [дополнение R3](DEMIURGE_INTEGRATION_REVIEW_R3_ADDENDUM.md) имеет приоритет; D3 не выдан.
 
 > **PO UX R1 (29.12.2026):** [ревизия](UX_REVISION_R1.md) уточняет прежнюю модель. Технические детали предложены; D3 и Integration Spike без изменений.
@@ -60,3 +62,17 @@ UX-TC-07 уточнён: Ignore Question запрещён, Hide сохраняе
 | ADR-TC-07 | downtime/restart, request progress, owner takeover | deadlines не сброшены, no blind retry |
 | ADR-TC-08 | Answer loss, Cerberus offline/restart, UI closed | один эффект, durable receipt/journal, no false Resolve |
 Связать с Q-11–16 Cerberus; TC-01–14 и UX-TC сохраняются.
+
+
+## R3 — техническое уточнение
+Additional R3 contract tests (NOT RUN):
+| ID | Scenario | Expected |
+|---|---|---|
+| R3-TC-01 | prepare vs new send/wake; coordinator crash at each phase; abort/restart | admission fenced before quiescence, no timeout unlock, partial checkpoint not ready |
+| R3-TC-02 | outbox cut, delayed event, restore barrier | no lost fact/duplicate effect, no partial writes |
+| R3-TC-03 | TT reopen rev9 delayed; guard before/after reopen; crash/abort/late purge | no deletion of active task; guard held until terminal proof; purge disabled without contract |
+| R3-TC-04 | lost operationRef, late original vs retry, expired receipt | same K, at most one logical effect, unknown not retrySafe |
+| R3-TC-05 | three Answer paths, direct chat answer while Queue offline | one authoritative answer, durable journal/ack, no second chat delivery |
+| R3-TC-06 | Answer vs assignment, old owner, Ignore legacy | one CAS winner, deadlines/history preserved, Ignore rejected |
+| R3-TC-07 | initial SSE cursor, revoke, stale page, rules instance change | no gap/unauthorized data/resurrection/mixed rule set |
+Prior tests remain; UX-TC-07 negative Ignore. Joint TT guard/profile issuer not yet agreed.
