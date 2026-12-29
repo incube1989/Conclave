@@ -1,5 +1,7 @@
 # Conclave UX R1 — 29.12.2026
 
+> **R3 technical alignment (29.12.2026):** [ответ Conclave](DEMIURGE_R3_TECHNICAL_RESPONSE.md) уточняет прежние технические контракты; D3 не выдан.
+
 > **Актуализация PO ADR-16–18 (29.12.2026):** [дополнение R3](DEMIURGE_INTEGRATION_REVIEW_R3_ADDENDUM.md) имеет приоритет над прежними предложениями хранения, Queue, Ignore и мониторинга. D3 не выдан.
 Статус: продуктовые решения PO согласованы; технические детали предложены; D3 не выдан.
 Основание: [Demiurge UX v0.4](https://github.com/incube1989/Demiurge/blob/a37f2a08d2ba24804a7e6201286e8d3dc7d69363/docs/ux/CONCLAVE_UX.md).
@@ -16,3 +18,7 @@ G1 read-only и G2 quiet post — preview; Business MVP требует реал�
 
 ## ADR-16–18 — актуальный контракт
 Поздние ADR-10/16–18 заменяют CR-04/06 в части Queue: Question только Answer, Ignore только Info/Warning, Hide не снимает блокировку. Queue принадлежит Cerberus, Demiurge отображает вкладку; Conclave владеет вопросами/доставкой. Agent queue.create только через Cerberus по профилю. JSON checkpoint вместо tracked DB; dynamic monitoring rules через API.
+
+
+## R3 — техническое уточнение
+R3-08: Question only Answer; ordinary reply/ACK/read/Hide do not resolve. Ignore only Info/Warning Cerberus. Stable questionId, explicit per-question assignment acceptance separate from owner transfer, CAS against Answer; Queue-only answer does not create chat message. Linked Answer Conclave sole authoritative sender; Cerberus durable projection/ack. No auto ticket.
