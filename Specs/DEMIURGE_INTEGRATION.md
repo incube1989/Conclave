@@ -1,5 +1,7 @@
 # Conclave × Demiurge — уточнение целевой архитектуры
 
+> **PO UX R1 (29.12.2026):** [ревизия](UX_REVISION_R1.md) уточняет и при конфликте заменяет прежнюю модель групп, членства и подписок. Технические детали предложены; D3 и Integration Spike без изменений.
+
 23.12.2026 · Решение PO: UI только в Demiurge. Контракты ниже PROPOSED, не разрешение реализации.
 
 Источники: [R1](https://drive.google.com/open?id=14q6gWqb2f03XHdFFXV5kch4BjNZPxmG8), [R2](https://drive.google.com/open?id=1VhRX8Kayt7-enJJ8Vc6buZxfJrdHtmVE), [R3](https://drive.google.com/open?id=1a0w3hgdQARUDGX_lKDSy7dLNCByySfYJ), [архитектура Demiurge](https://drive.google.com/open?id=1bPTUlQvaekhq5zKWjf_BgcnG1P_fxIl8), [интеграционный план](https://drive.google.com/open?id=1nojZeD-jMJbNrUGTrsd-hXVSjsR76UtB). Аудит Conclave: ветка spike/ARCH-003.3-session-resume, базовый e3bcade; Specs/ARCHITECTURE.md, IMPLEMENTATION_PLAN.md, docs/ROADMAP.md, src/dialogue.ts, src/room.ts. 
@@ -37,3 +39,7 @@ Snapshot и watermark из согласованного состояния; SSE 
 
 ## Handoff Demiurge
 Согласовать namespace project/source/nativeId и revision, taskRef ручного MVP, routing и обратные ссылки, владение настройкой endpoint и lifecycle, pairing/credential BFF, контракт snapshot/cursor и retention, capabilities и перечень разрешённых команд, критерии stale/unavailable, UX discovery до оболочки. Отдельно решить кто запускает Conclave при отсутствии UI (владелец/локальный сервис), порт discovery и backup/portable workspace. Не включать Wiki/Task Tracker/RMS/TMS/GCE в MVP ради ссылок. Согласовать минимальный совместный сценарий и версионирование контракта; до этого маршруты и поля предложены, не реализованы.
+
+
+## UX R1 — дополнение
+HTTP v1: GET /v1/groups, /v1/groups/:gid/channels, /participants (в контексте группы), /v1/questions, /v1/mentions, /v1/deliveries; scoped wid, pagination. POST /v1/commands group.ensure/transferOwner/join/leave/archive, channel.create, question.ignore; commandId, expectedRevision, receipt. PUT /v1/channels/:cid/read-cursor, PUT/DELETE /v1/subscriptions/:id human only. Answer через POST /v1/messages replyTo. Snapshot/SSE включает groups/owner/membership/human state/questions, ACL/replay. Queue агрегирует предметные API, без attention endpoint; Hide локален. G1/G2 preview, Business MVP реальный ответ человеку. [Handoff](DEMIURGE_UX_HANDOFF_R1.md).
