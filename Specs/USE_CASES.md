@@ -1,5 +1,7 @@
 # Conclave — Use Cases v0.2
 
+> **PO ADR-16–18 (29.12.2026):** [дополнение R3](DEMIURGE_INTEGRATION_REVIEW_R3_ADDENDUM.md) имеет приоритет; D3 не выдан.
+
 > **PO UX R1 (29.12.2026):** [ревизия](UX_REVISION_R1.md) уточняет и при конфликте заменяет прежнюю модель групп, членства и подписок. Технические детали предложены; D3 и Integration Spike без изменений.
 Связи с BUSINESS_DESCRIPTION.md. Сценарии развития не являются обязательствами MVP.
 
@@ -21,3 +23,7 @@
 
 ## UX R1 — дополнение
 UX-UC-01 FO ensure группы по taskRef, owner grant, Runner запускает агентов, join без UI. UX-UC-02 DEV @owner о проблеме, авторизованная смена FO сохраняет историю; General alias error. UX-UC-03 A→B→C→B→A без промежуточных уведомлений A, история доступна. UX-UC-04 human subscribe/read/Answer/Ignore; Queue и Hide не меняют внешний Gate/Task. UX-UC-05 UI/BFF offline, обмен продолжается, reconnect без ложного ACK.
+
+
+## ADR-16–18 — актуализация
+UX-UC-06: seal → JSON → commit/push → чистый clone → automatic restore, dirty conflict blocked. UX-UC-07: Cerberus first/same/changed hash registration, failed load Critical, no old rules; другие сервисы продолжают. UX-UC-08: FO своей задачи или explicit profile grant создаёт тикет через Cerberus MCP при закрытом UI; revoke запрещает следующий вызов. UX-UC-04: Ignore Question запрещён; Answer сохраняет receipt, Cerberus обновляет Queue.
