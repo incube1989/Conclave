@@ -1,8 +1,9 @@
 # Conclave — Use Cases v0.2
 
-> **PO ADR-16–18 (29.12.2026):** [дополнение R3](DEMIURGE_INTEGRATION_REVIEW_R3_ADDENDUM.md) имеет приоритет; D3 не выдан.
+29.12.2026 · [D3 утверждён для автономного P1](../docs/DECISIONS.md) · [Порядок разработки](../docs/ROADMAP.md)
 
-> **PO UX R1 (29.12.2026):** [ревизия](UX_REVISION_R1.md) уточняет и при конфликте заменяет прежнюю модель групп, членства и подписок. Технические детали предложены; D3 и Integration Spike без изменений.
+[Решения ADR-16–18](DEMIURGE_INTEGRATION_REVIEW_R3_ADDENDUM.md) и [уточнения R3](DEMIURGE_R3_TECHNICAL_RESPONSE.md) определяют поведение системы. Статусы допуска в материалах ревью отражают момент их подготовки. Текущий статус ведётся в [PROJECT_STATUS](../docs/PROJECT_STATUS.md).
+
 Связи с BUSINESS_DESCRIPTION.md. Сценарии развития не являются обязательствами MVP.
 
 | ID | Этап | Участники и предусловия | Основной сценарий | Результат / исключение | Требования |
@@ -22,8 +23,14 @@
 
 
 ## UX R1 — дополнение
-UX-UC-01 FO ensure группы по taskRef, owner grant, Runner запускает агентов, join без UI. UX-UC-02 DEV @owner о проблеме, авторизованная смена FO сохраняет историю; General alias error. UX-UC-03 A→B→C→B→A без промежуточных уведомлений A, история доступна. UX-UC-04 human subscribe/read/Answer/Ignore; Queue и Hide не меняют внешний Gate/Task. UX-UC-05 UI/BFF offline, обмен продолжается, reconnect без ложного ACK.
+- UX-UC-01. В автономном P1 участники входят в рабочую группу без требования taskRef. В профиле RaidLeaderAI FO находит или создаёт группу по taskRef, получает полномочия владельца. Внешний Runner запускает агентов.
+- UX-UC-02. Разработчик обращается к @owner. Смена FO сохраняет историю. В General псевдоним отклоняется.
+- UX-UC-03. В обмене A → B → C → B → A промежуточные реплики не вызывают лишних уведомлений A. История открыта участникам workspace.
+- UX-UC-04. Человек подписывается, читает и отвечает. Только Answer действующего исполнителя закрывает конкретное обязательство. Подписка, чтение и Hide не меняют внешний Gate или Task.
+- UX-UC-05. При отключении UI/BFF обмен продолжается. После подключения интерфейс восстанавливает состояние без ложного ACK.
 
 
 ## ADR-16–18 — актуализация
-UX-UC-06: seal → JSON → commit/push → чистый clone → automatic restore, dirty conflict blocked. UX-UC-07: Cerberus first/same/changed hash registration, failed load Critical, no old rules; другие сервисы продолжают. UX-UC-08: FO своей задачи или explicit profile grant создаёт тикет через Cerberus MCP при закрытом UI; revoke запрещает следующий вызов. UX-UC-04: Ignore Question запрещён; Answer сохраняет receipt, Cerberus обновляет Queue.
+UX-UC-06: seal → JSON → commit/push → чистый clone → automatic restore, dirty conflict blocked. UX-UC-07: Cerberus first/same/changed hash registration, failed load Critical, no old rules; другие сервисы продолжают. UX-UC-08: FO своей задачи или explicit profile grant создаёт тикет через Cerberus MCP при закрытом UI; revoke запрещает следующий вызов.
+
+Для UX-UC-04 локальный Answer сохраняет квитанцию без создания тикета. В связанном сценарии P3 Cerberus обновляет Queue по квитанции Conclave. Для вопроса только в Queue отвечает Cerberus без публикации в чат. Ignore доступен только для Info и Warning в Cerberus.

@@ -1,10 +1,11 @@
 # Conclave — Acceptance Test Cases v0.2
 
-> **R3 technical alignment (29.12.2026):** [ответ Conclave](DEMIURGE_R3_TECHNICAL_RESPONSE.md) уточняет прежние технические контракты; D3 не выдан.
+29.12.2026 · [D3 утверждён для автономного P1](../docs/DECISIONS.md) · [Порядок разработки](../docs/ROADMAP.md)
 
-> **PO ADR-16–18 (29.12.2026):** [дополнение R3](DEMIURGE_INTEGRATION_REVIEW_R3_ADDENDUM.md) имеет приоритет; D3 не выдан.
+[Решения ADR-16–18](DEMIURGE_INTEGRATION_REVIEW_R3_ADDENDUM.md) и [уточнения R3](DEMIURGE_R3_TECHNICAL_RESPONSE.md) определяют поведение системы. Статусы допуска в материалах ревью отражают момент их подготовки. Текущий статус ведётся в [PROJECT_STATUS](../docs/PROJECT_STATUS.md).
 
-> **PO UX R1 (29.12.2026):** [ревизия](UX_REVISION_R1.md) уточняет прежнюю модель. Технические детали предложены; D3 и Integration Spike без изменений.
+**Этапы проверки.** Для P1 проверять автономные сценарии без вызовов будущих сервисов. Испытания UI относятся к P2, Queue и наблюдений к P3, жизненного цикла задач к P4. Сценарии совместной приёмки сохраняются. Доказательства по каждой ОС и каждому профилю фиксировать отдельно. Разрешение D3 не меняет результаты тестов.
+
 Проект тестов, не результаты выполнения. Технические шаги и измеримые пороги уточняет архитектор совместно с QA. Связи с BR и UC из соседних документов.
 
 | ID | Этап | Предусловия | Действия | Ожидаемый результат | Трассировка |
@@ -42,7 +43,7 @@ MVP требует прохождения TC-01–14 на целевой лок�
 | UX-TC-04 | join/leave/revoke wid | история доступна после leave, ACL записи, чужой wid запрещён |
 | UX-TC-05 | A→B→C→B→A, quiet post, agent subscribe | только адресные delivery, нет лишнего wake, подписка запрещена |
 | UX-TC-06 | human subscriptions/read cursor/reconnect | корректные counters, нет agent ACK/wake, чужой cursor запрещён |
-| UX-TC-07 | Answer/запрещённый Ignore/Hide, повтор команды | связанный ответ, Ignore Question отклонён, Hide сохраняет блокировку, Gate/Task неизменны |
+| UX-TC-07 | Проверить reply, ACK, read, Hide, запрещённый Ignore, затем Answer и его повтор | До Answer вопрос открыт. Ignore отклонён без эффекта. Один Answer текущего исполнителя даёт один связанный ответ. Gate и Task без изменений |
 | UX-TC-08 | Queue question + external incident, exact refs | без дублей, точная версия и возврат |
 | UX-TC-09 | UI/BFF offline, headless обмен, SSE replay/gap/revoke | независимость, без дублей и утечки |
 | UX-TC-10 | реальный human @agent и ответ на macOS/Windows | доказанная доставка, stop/limits сохранены |
@@ -50,7 +51,7 @@ Mock не live PASS.
 
 
 ## ADR-16–18 — актуализация
-UX-TC-07 уточнён: Ignore Question запрещён, Hide сохраняет блокировку. Дополнительные тесты (NOT RUN):
+Дополнительные тесты (NOT RUN)
 | ID | Проверка | Ожидание |
 |---|---|---|
 | ADR-TC-01 | JSON roundtrip macOS↔Windows, clean clone | те же IDs/refs/ledger, нет live agents |
