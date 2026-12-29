@@ -1,5 +1,7 @@
 # ROADMAP · Дорожная карта Conclave
 
+> **PO UX R1 (29.12.2026):** [ревизия](../Specs/UX_REVISION_R1.md) уточняет прежнюю модель. Технические детали предложены; D3 и Integration Spike без изменений.
+
 > **Решение PO 23.12.2026:** отдельный полноценный UI исключён. A6 — API snapshot/history/SSE и контрактные тесты; UI A6/C1–C4 — модуль Demiurge. После D3 добавить refs и обратный поиск, совместную приёмку и независимость от UI. Текущий Spike не расширяется. См. [DEMIURGE_INTEGRATION.md](../Specs/DEMIURGE_INTEGRATION.md).
 
 
@@ -48,3 +50,7 @@
 A1 (пакет и процесс) → A2 (миграция, workspace/pid/sid/grant) → A3 (канал, send, reply) → A4 (MCP-инструменты) → A5 (адаптеры) → A6 (API ветки, UI в Demiurge) → B1–B4 (адресация, лимиты, wake, восстановление) → C1–C4 (каналы, UI, ссылки, журнал) → R1 (чистая установка и релизная проверка).
 
 Детали и условия завершения каждого среза — в [`Specs/IMPLEMENTATION_PLAN.md`](../Specs/IMPLEMENTATION_PLAN.md).
+
+
+## UX R1 — дополнение
+После D3 включить группы, owner/@owner, group membership, human-only subscriptions/read cursor, Answer/Ignore и предметные API для Queue в существующие A–C срезы. Business MVP требует реальный адресный ответ человеку и UX-TC-01–10 дополнительно к TC-01–14. First Useful Version не заменяется read-only preview. ARCH-003.3 и gate неизменны.
