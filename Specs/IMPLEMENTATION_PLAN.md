@@ -2,13 +2,13 @@
 
 > **R3 technical alignment:** [ответ Conclave](DEMIURGE_R3_TECHNICAL_RESPONSE.md). После D3: A2 checkpoint participant/ledger schema; A3 reservation/atomic Answer; A6 initial cursor; C1 assignment, C3 retention guard (physical purge disabled until TT agreement), C4 Cerberus durable ack and seal recovery; R1 R3-TC-01–07. No change to Integration Spike.
 
-> **PO ADR-16–18 (29.12.2026):** [дополнение R3](DEMIURGE_INTEGRATION_REVIEW_R3_ADDENDUM.md) имеет приоритет; D3 не выдан.
+> **PO ADR-16–18 (29.12.2026):** [дополнение R3](DEMIURGE_INTEGRATION_REVIEW_R3_ADDENDUM.md) имеет приоритет; [D3 утверждён](../docs/DECISIONS.md).
 
-> **PO UX R1 (29.12.2026):** [ревизия](UX_REVISION_R1.md) уточняет прежнюю модель. Технические детали предложены; D3 и Integration Spike без изменений.
+> **PO UX R1 (29.12.2026):** [ревизия](UX_REVISION_R1.md) уточняет прежнюю модель. Технические детали предложены; Integration Spike ведётся отдельно.
 
 > **Решение PO 23.12.2026:** UI реализуется в Demiurge. A6 означает snapshot/history/SSE и contract tests, экран ветки поставляет Demiurge; UI-части C1–C4 и релизная UX-приёмка выполняются совместно, не в Conclave. Структурированные refs включаются в доменные срезы после D3. Integration Spike и прежние TC сохраняются. См. [DEMIURGE_INTEGRATION.md](DEMIURGE_INTEGRATION.md).
 
-22.12.2026 · предложение, работы не начаты · BUSINESS_DESCRIPTION v0.3, USE_CASES и TEST_CASES v0.2
+29.12.2026 · P1 разрешён · BUSINESS_DESCRIPTION v0.3, USE_CASES и TEST_CASES v0.2
 
 > Ревизия R1 · 21.12.2026 · [ARCH-001-R1_RESPONSE.md](https://drive.google.com/open?id=13cN0DzMRmA2eBle_w4UvH4d7ag8Ru_dV) · проект для согласования.
 
@@ -34,12 +34,14 @@
 
 Выделить отдельное свидетельство автоматического делегирования FO → Runner → OpenCode. Независимые процессы допустимы. Вручную запущенная пара подтверждает только самостоятельную работу мессенджера.
 
-## До реализации
+## Контрольные решения и проверки
+
+С 29.12.2026 действует [roadmap P1](../docs/ROADMAP.md). D1 проверяется на адаптерах, TC-11 на ACL, POC-09 на восстановлении. Они не блокируют A1.
 
 - D0. Согласовать направление, допустимую пару сред и пределы эксперимента. Только после отдельного разрешения на установку, запуски и расходы выполнить диагностические пробы из POC_PLAN.
 - D1. POC-01/02/03 на M и W. Зафиксировать положительный профиль и список неподдержанных комбинаций. Если нет межсредового обмена или адресной активации, занести конкретный отказ и согласовать альтернативу. Не скрывать его за ручным demo.
-- D2. **Исследование Beacon завершено** — [ARCH-002_BEACON_CODE_REVIEW.md](https://drive.google.com/open?id=1_TB1Jw6_rBvYkIgadWua4-6tTJ2gKDD0). Зафиксировать при согласовании выбор собственного ядра. Не повторять сравнение форка с чистого листа. Остаются POC-09 и проверка TC-11 на выбранном решении. Вариант очереди Hardline оценивать в рамках POC-03 без запуска агентов самим чатом.
-- D3. Уточнить ADR и согласовать полноценную реализацию. Исследовательские пробы и согласование экспериментов сами по себе не разрешают создавать продуктовый репозиторий.
+- D2. **Исследование Beacon завершено** — [ARCH-002_BEACON_CODE_REVIEW.md](https://drive.google.com/open?id=1_TB1Jw6_rBvYkIgadWua4-6tTJ2gKDD0). PO утвердил разработку собственного ядра. Не повторять сравнение форка с чистого листа. Остаются POC-09 и проверка TC-11 на выбранном решении. Вариант очереди Hardline оценивать в рамках POC-03 без запуска агентов самим чатом.
+- D3. Утверждён PO 29.12.2026. Начать с [CON-P1-001](../Tasks/CON-P1-001.md).
 
 ## Малые задачи после D3
 

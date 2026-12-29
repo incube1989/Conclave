@@ -1,10 +1,20 @@
 # DECISIONS · Журнал архитектурных решений (ADR)
 
+## D3 · APPROVED · 29.12.2026
+
+> D3 утверждаю. Переходим к продуктовой разработке Conclave.
+
+Решение PO разрешает собственное автономное ядро P1. Первая задача [CON-P1-001](../Tasks/CON-P1-001.md) готова к выдаче. [Промпт SourceCraft](../Tasks/CON-P1-001_SOURCECRAFT.md). Исполнение начинается с отдельной рабочей ветки от main. Ветку документации со стендом в продуктовую ветку не сливать.
+
+- P2 — Demiurge с пользовательским интерфейсом Conclave. P3 — Cerberus, Queue и регистрация правил. P4 — Task Tracker. Эти сервисы не требуются для запуска P1. Физическая очистка спорной переписки отложена.
+- Проверки D1 переходят к приёмке адаптеров. Для собственного ядра остаются TC-11 на разграничение доступа и POC-09 на восстановление. Статусы проверок не повышаются.
+- [FIX-01](../Reports/D3_READINESS_REVIEW.md) остаётся открытым. S4 NO-GO до устранения F1–F3, проверки исправлений и отдельного разрешения владельца. D3 не разрешает живые прогоны, расход квоты или установку пакетов.
+
 > **R3 technical alignment:** [ответ Conclave](../Specs/DEMIURGE_R3_TECHNICAL_RESPONSE.md). R3-01/02/03/05/06/08/09 AGREE; R3-04/07 CHANGE with proposed durable guard/reservation; R3-10 OPEN. No product decisions reopened.
 
-> **ADR-16–18:** [дополнение R3](../Specs/DEMIURGE_INTEGRATION_REVIEW_R3_ADDENDUM.md) имеет приоритет. PO принял ADR-16–18 Demiurge: Git JSON, автоматический export/restore, Cerberus самостоятельный владелец Queue, queue.create по профилю, dynamic declarative rules with hash lifecycle. Технические схемы и SQLite binding требуют согласования/проверки. Question.ignore отменён поздним ADR-10. D3 не выдан.
+> **ADR-16–18:** [дополнение R3](../Specs/DEMIURGE_INTEGRATION_REVIEW_R3_ADDENDUM.md) имеет приоритет. PO принял ADR-16–18 Demiurge: Git JSON, автоматический export/restore, Cerberus самостоятельный владелец Queue, queue.create по профилю, dynamic declarative rules with hash lifecycle. Технические схемы и SQLite binding требуют согласования/проверки. Question.ignore отменён поздним ADR-10.
 
-> **PO UX R1 (29.12.2026):** [ревизия](../Specs/UX_REVISION_R1.md) уточняет прежнюю модель. Технические детали предложены; D3 и Integration Spike без изменений.
+> **PO UX R1 (29.12.2026):** [ревизия](../Specs/UX_REVISION_R1.md) уточняет прежнюю модель. Технические детали предложены; решение D3 приведено выше.
 
 Обновлено: 2026-12-21
 
@@ -40,9 +50,7 @@
 ## Решения, ожидающие владельца продукта
 
 - D0 — направление, допустимая пара сред и пределы эксперимента.
-- D2 — выбор собственного ядра.
-- D3 — допуск к полноценной реализации.
 
 
 ## UX R1 — дополнение
-Приняты PO: группы, taskRef, один owner рабочей группы, General без owner, @owner, FO организует команду через Runner, открытая история wid, group membership, подписки только human, Answer/Ignore, Queue/аватары в Demiurge, read-only не Business MVP, разделение модерации и предметной приёмки. CAS/grants/idempotency/bootstrap/ignore event/API — технические предложения, не разрешение реализации.
+Приняты PO: группы, taskRef, один owner рабочей группы, General без owner, @owner, FO организует команду через Runner, открытая история wid, group membership, подписки только human, Answer для вопросов, аватары в Demiurge и Queue в Cerberus, read-only не Business MVP, разделение модерации и предметной приёмки. CAS/grants/idempotency/bootstrap/ignore event/API — технические предложения, не разрешение реализации.
