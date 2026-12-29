@@ -1,5 +1,7 @@
 # ROADMAP · Дорожная карта Conclave
 
+> **ADR-16–18:** [дополнение R3](../Specs/DEMIURGE_INTEGRATION_REVIEW_R3_ADDENDUM.md) имеет приоритет. После D3: JSON portability (ADR-16), независимый Cerberus/Queue/profile enforcement (ADR-17), dynamic rule registration (ADR-18). ADR-TC-01–08 и Q-11–16 в совместной приёмке. Текущий Integration Spike неизменен.
+
 > **PO UX R1 (29.12.2026):** [ревизия](../Specs/UX_REVISION_R1.md) уточняет прежнюю модель. Технические детали предложены; D3 и Integration Spike без изменений.
 
 > **Решение PO 23.12.2026:** отдельный полноценный UI исключён. A6 — API snapshot/history/SSE и контрактные тесты; UI A6/C1–C4 — модуль Demiurge. После D3 добавить refs и обратный поиск, совместную приёмку и независимость от UI. Текущий Spike не расширяется. См. [DEMIURGE_INTEGRATION.md](../Specs/DEMIURGE_INTEGRATION.md).
