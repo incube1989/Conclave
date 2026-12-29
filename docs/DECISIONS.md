@@ -1,5 +1,7 @@
 # DECISIONS · Журнал архитектурных решений (ADR)
 
+> **PO UX R1 (29.12.2026):** [ревизия](../Specs/UX_REVISION_R1.md) уточняет прежнюю модель. Технические детали предложены; D3 и Integration Spike без изменений.
+
 Обновлено: 2026-12-21
 
 > Источник истины по уже предложенным решениям — [`Specs/TECHNOLOGY_STACK.md`](../Specs/TECHNOLOGY_STACK.md) и [`Specs/ARCHITECTURE.md`](../Specs/ARCHITECTURE.md).
@@ -36,3 +38,7 @@
 - D0 — направление, допустимая пара сред и пределы эксперимента.
 - D2 — выбор собственного ядра.
 - D3 — допуск к полноценной реализации.
+
+
+## UX R1 — дополнение
+Приняты PO: группы, taskRef, один owner рабочей группы, General без owner, @owner, FO организует команду через Runner, открытая история wid, group membership, подписки только human, Answer/Ignore, Queue/аватары в Demiurge, read-only не Business MVP, разделение модерации и предметной приёмки. CAS/grants/idempotency/bootstrap/ignore event/API — технические предложения, не разрешение реализации.
