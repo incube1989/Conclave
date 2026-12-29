@@ -1,5 +1,7 @@
 # ARCH-001 · Архитектура Conclave
 
+> **R3 technical alignment (29.12.2026):** [ответ Conclave](DEMIURGE_R3_TECHNICAL_RESPONSE.md) уточняет прежние технические контракты; D3 не выдан.
+
 > **Актуализация PO ADR-16–18 (29.12.2026):** [дополнение R3](DEMIURGE_INTEGRATION_REVIEW_R3_ADDENDUM.md) имеет приоритет над прежними предложениями хранения, Queue, Ignore и мониторинга. D3 не выдан.
 
 > **PO UX R1 (29.12.2026):** [ревизия](UX_REVISION_R1.md) уточняет и при конфликте заменяет прежнюю модель групп, членства и подписок. Технические детали предложены; D3 и Integration Spike без изменений.
@@ -414,3 +416,7 @@ FO получает разрешение и сам запускает проце
 
 ## ADR-16–18 — актуальный контракт
 ADR-16: SQLite рабочая локальная БД, Git только проверенный JSON snapshot; автоматический export/restore, seal и dirty conflict по дополнению R3. ADR-17: Cerberus отдельный владелец Queue, профили проверяет Cerberus, Conclave собственные grants. ADR-18: Conclave публикует descriptor/rules/facts и scoped operations, Cerberus наблюдает; stop/ACL/ledger/pins остаются в ядре. Question только Answer; question.ignore исключён. Явные request accepted/progress/answered не равны ACK/heartbeat. Owner takeover явно принимает вопросы, не сбрасывает сроки.
+
+
+## R3 — техническое уточнение
+R3-02: durable checkpoint phases prepare/drain/freeze/export/seal/release/abort, admission fence before quiescence, durable outbox cut; no timeout unlock. R3-04: physical purge disabled until TT durable guard protocol; local CAS/GET insufficient. R3-07: K=(wid,actorPid,operationKind,originalId), durable reservation/generation, original/retry compete same key, missing receipt not proof. R3-08: stable questionId per original obligation, activeAssigneePid/assignmentRevision separate; group transfer separate from explicit acceptance per question. Atomic Answer CAS, durable answer ack pin, no question.ignore. See technical response for proposed schemas.
