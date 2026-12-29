@@ -1,5 +1,7 @@
 # ARCH-001 · Архитектура Conclave
 
+> **Актуализация PO ADR-16–18 (29.12.2026):** [дополнение R3](DEMIURGE_INTEGRATION_REVIEW_R3_ADDENDUM.md) имеет приоритет над прежними предложениями хранения, Queue, Ignore и мониторинга. D3 не выдан.
+
 > **PO UX R1 (29.12.2026):** [ревизия](UX_REVISION_R1.md) уточняет и при конфликте заменяет прежнюю модель групп, членства и подписок. Технические детали предложены; D3 и Integration Spike без изменений.
 
 > **Решение PO 23.12.2026:** пользовательский UI реализуется только в Demiurge. Все упоминания Web UI и браузера ниже означают внешний модуль Demiurge через BFF; Conclave предоставляет независимый HTTP/MCP/SSE и не зависит от UI. Уточнение границ, контракты и структурированные ссылки: [DEMIURGE_INTEGRATION.md](DEMIURGE_INTEGRATION.md). Это решение не разрешает продуктовую реализацию.
@@ -407,4 +409,8 @@ FO получает разрешение и сам запускает проце
 
 
 ## UX R1 — дополнение
-Добавить ChannelGroup(wid,gid,kind,name,state,owner_pid,owner_revision,refs), Channel.gid, GroupMember(wid,gid,pid,joined_seq,left_seq), HumanReadCursor, HumanSubscription (только human). General owner null. Scoped grant/CAS при смене owner, ensure по taskRef, @owner атомарно разрешается в pid; старые адресаты неизменны. Question.ignore наблюдаем, не решает внешнюю задачу. Membership не ACL/подписка/wake. MCP brief/channel/send расширить group context, paginated discovery, scoped join/create/transfer, structured alias; inbox/ack/history прежние, без agent subscriptions. Регистрация не самовыдача grant. Аватары/Queue вне ядра.
+Добавить ChannelGroup(wid,gid,kind,name,state,owner_pid,owner_revision,refs), Channel.gid, GroupMember(wid,gid,pid,joined_seq,left_seq), HumanReadCursor, HumanSubscription (только human). General owner null. Scoped grant/CAS при смене owner, ensure по taskRef, @owner атомарно разрешается в pid; старые адресаты неизменны. Question разрешается только Answer; Ignore запрещён. Membership не ACL/подписка/wake. MCP brief/channel/send расширить group context, paginated discovery, scoped join/create/transfer, structured alias; inbox/ack/history прежние, без agent subscriptions. Регистрация не самовыдача grant. Аватары/Queue вне ядра.
+
+
+## ADR-16–18 — актуальный контракт
+ADR-16: SQLite рабочая локальная БД, Git только проверенный JSON snapshot; автоматический export/restore, seal и dirty conflict по дополнению R3. ADR-17: Cerberus отдельный владелец Queue, профили проверяет Cerberus, Conclave собственные grants. ADR-18: Conclave публикует descriptor/rules/facts и scoped operations, Cerberus наблюдает; stop/ACL/ledger/pins остаются в ядре. Question только Answer; question.ignore исключён. Явные request accepted/progress/answered не равны ACK/heartbeat. Owner takeover явно принимает вопросы, не сбрасывает сроки.
