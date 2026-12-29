@@ -1,4 +1,6 @@
 # DEMIURGE_INTEGRATION_REVIEW_R3
+
+> **ADR-16–18:** [дополнение R3](DEMIURGE_INTEGRATION_REVIEW_R3_ADDENDUM.md) имеет приоритет. Исторический R3 сохранён. В части tracked SQLite, ручного импорта, владельца Queue и наблюдений применяется дополнение ADR-16–18; остальные выводы R3 сохраняются.
 29.12.2026 · Conclave System Architect → Demiurge System Architect
 Статус: документарное ревью; продуктовые INT-01–09 закрыты PO, технические контракты PROPOSED; D3 не выдан. AGREE/CHANGE/OPEN ниже относятся к контрактам, не повторному голосованию PO.
 
