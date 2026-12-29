@@ -1,4 +1,6 @@
 # ARCH-001 · Технологический стек и журнал решений
+
+> **Актуализация PO ADR-16–18 (29.12.2026):** [дополнение R3](DEMIURGE_INTEGRATION_REVIEW_R3_ADDENDUM.md) имеет приоритет над прежними предложениями хранения, Queue, Ignore и мониторинга. D3 не выдан.
 21.12.2026 · предложено, без установки · исследование Beacon завершено, выбор ядра предложен к согласованию
 
 > Ревизия R1 · 21.12.2026 · [ARCH-001-R1_RESPONSE.md](https://drive.google.com/open?id=13cN0DzMRmA2eBle_w4UvH4d7ag8Ru_dV) · проект для согласования.
@@ -135,3 +137,7 @@ SSE однонаправлен, запись через POST. WebSocket оста
 - [z3](https://docs.python.org/3/license.html) History and License — Python 3.15.3 documentation
 - [z4](https://sqlite.org/pragma.html) Pragma statements supported by SQLite
 - [z5](https://nodejs.org/api/child_process.html) Child process | Node.js v26.15.1 Documentation
+
+
+## ADR-16–18 — актуальный контракт
+SQLite остаётся рабочим локальным кандидатом; в Git только канонический JSON по общему manifest, автоматический export/restore. Рабочие БД/WAL/SHM не tracked. Cerberus самостоятельный сервис, не часть процесса Conclave; интеграция по API, не общий store. Проверить cross-OS roundtrip после D3.
