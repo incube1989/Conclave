@@ -1,4 +1,6 @@
 # Handoff архитектору Demiurge — Conclave UX R1
+
+> **ADR-16–18:** [дополнение R3](DEMIURGE_INTEGRATION_REVIEW_R3_ADDENDUM.md) имеет приоритет. Поздние решения: Queue — вкладка Cerberus, не хранилище Demiurge; Question только Answer, Ignore только Info/Warning. JSON portability и dynamic rules см. дополнение R3. Handoff R1 исторический.
 29.12.2026 · review only · no implementation authorization
 ## Решения PO
 Группы — сущности Conclave, taskRef связывает, не отождествляет. Рабочая группа имеет одного owner, General не имеет owner. FO обеспечивает группу и команду через Runner, @owner — текущий владелец. Агенты вступают в группу, читают все разрешённые чаты wid, не имеют подписок. Человеческие подписки на канал/тред, unread/mention, Answer/Ignore. Аватары по роли/pid и Queue — Demiurge. Queue агрегирует вопросы и другие факты; Hide локален, Ignore явный отказ, Resolve только у владельца. Read-only preview не Business MVP.
