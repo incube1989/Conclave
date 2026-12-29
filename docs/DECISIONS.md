@@ -1,5 +1,7 @@
 # DECISIONS · Журнал архитектурных решений (ADR)
 
+> **ADR-16–18:** [дополнение R3](../Specs/DEMIURGE_INTEGRATION_REVIEW_R3_ADDENDUM.md) имеет приоритет. PO принял ADR-16–18 Demiurge: Git JSON, автоматический export/restore, Cerberus самостоятельный владелец Queue, queue.create по профилю, dynamic declarative rules with hash lifecycle. Технические схемы и SQLite binding требуют согласования/проверки. Question.ignore отменён поздним ADR-10. D3 не выдан.
+
 > **PO UX R1 (29.12.2026):** [ревизия](../Specs/UX_REVISION_R1.md) уточняет прежнюю модель. Технические детали предложены; D3 и Integration Spike без изменений.
 
 Обновлено: 2026-12-21
