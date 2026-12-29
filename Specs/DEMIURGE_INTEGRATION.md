@@ -1,5 +1,7 @@
 # Conclave × Demiurge — уточнение целевой архитектуры
 
+> **Актуализация PO ADR-16–18 (29.12.2026):** [дополнение R3](DEMIURGE_INTEGRATION_REVIEW_R3_ADDENDUM.md) имеет приоритет над прежними предложениями хранения, Queue, Ignore и мониторинга. D3 не выдан.
+
 > **PO UX R1 (29.12.2026):** [ревизия](UX_REVISION_R1.md) уточняет и при конфликте заменяет прежнюю модель групп, членства и подписок. Технические детали предложены; D3 и Integration Spike без изменений.
 
 23.12.2026 · Решение PO: UI только в Demiurge. Контракты ниже PROPOSED, не разрешение реализации.
@@ -42,4 +44,8 @@ Snapshot и watermark из согласованного состояния; SSE 
 
 
 ## UX R1 — дополнение
-HTTP v1: GET /v1/groups, /v1/groups/:gid/channels, /participants (в контексте группы), /v1/questions, /v1/mentions, /v1/deliveries; scoped wid, pagination. POST /v1/commands group.ensure/transferOwner/join/leave/archive, channel.create, question.ignore; commandId, expectedRevision, receipt. PUT /v1/channels/:cid/read-cursor, PUT/DELETE /v1/subscriptions/:id human only. Answer через POST /v1/messages replyTo. Snapshot/SSE включает groups/owner/membership/human state/questions, ACL/replay. Queue агрегирует предметные API, без attention endpoint; Hide локален. G1/G2 preview, Business MVP реальный ответ человеку. [Handoff](DEMIURGE_UX_HANDOFF_R1.md).
+HTTP v1: GET /v1/groups, /v1/groups/:gid/channels, /participants (в контексте группы), /v1/questions, /v1/mentions, /v1/deliveries; scoped wid, pagination. POST /v1/commands group.ensure/transferOwner/join/leave/archive, channel.create; commandId, expectedRevision, receipt. PUT /v1/channels/:cid/read-cursor, PUT/DELETE /v1/subscriptions/:id human only. Answer через POST /v1/messages replyTo. Snapshot/SSE включает groups/owner/membership/human state/questions, ACL/replay. Queue агрегирует предметные API, без attention endpoint; Hide локален. G1/G2 preview, Business MVP реальный ответ человеку. [Handoff](DEMIURGE_UX_HANDOFF_R1.md).
+
+
+## ADR-16–18 — актуальный контракт
+Demiurge UI/BFF/launcher/seal; Cerberus отдельный API/MCP и authoritative Queue journal. Conclave JSON export/restore из общего checkpoint, локальная SQLite не tracked. W-scoped monitoring descriptor/rules/facts, operations reconciliation; canonical SHA-256 rules, full load only, same hash resume, changed hash reset source rules/progress, error Critical, no rollback. Cerberus проверяет queue.create по текущему профилю и scope; Conclave не предоставляет queue tools. Answer через Cerberus intent и Conclave atomic receipt, Queue journal обновляет Cerberus; Ignore Question запрещён. События durable, не создавать тикет из mention.
