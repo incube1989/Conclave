@@ -1,5 +1,7 @@
 # Conclave — Acceptance Test Cases v0.2
 
+> **PO ADR-16–18 (29.12.2026):** [дополнение R3](DEMIURGE_INTEGRATION_REVIEW_R3_ADDENDUM.md) имеет приоритет; D3 не выдан.
+
 > **PO UX R1 (29.12.2026):** [ревизия](UX_REVISION_R1.md) уточняет прежнюю модель. Технические детали предложены; D3 и Integration Spike без изменений.
 Проект тестов, не результаты выполнения. Технические шаги и измеримые пороги уточняет архитектор совместно с QA. Связи с BR и UC из соседних документов.
 
@@ -38,8 +40,23 @@ MVP требует прохождения TC-01–14 на целевой лок�
 | UX-TC-04 | join/leave/revoke wid | история доступна после leave, ACL записи, чужой wid запрещён |
 | UX-TC-05 | A→B→C→B→A, quiet post, agent subscribe | только адресные delivery, нет лишнего wake, подписка запрещена |
 | UX-TC-06 | human subscriptions/read cursor/reconnect | корректные counters, нет agent ACK/wake, чужой cursor запрещён |
-| UX-TC-07 | Answer/Ignore/Hide, повтор команды | связанный ответ, наблюдаемый отказ, Hide локален, Gate/Task неизменны |
+| UX-TC-07 | Answer/запрещённый Ignore/Hide, повтор команды | связанный ответ, Ignore Question отклонён, Hide сохраняет блокировку, Gate/Task неизменны |
 | UX-TC-08 | Queue question + external incident, exact refs | без дублей, точная версия и возврат |
 | UX-TC-09 | UI/BFF offline, headless обмен, SSE replay/gap/revoke | независимость, без дублей и утечки |
 | UX-TC-10 | реальный human @agent и ответ на macOS/Windows | доказанная доставка, stop/limits сохранены |
 Mock не live PASS.
+
+
+## ADR-16–18 — актуализация
+UX-TC-07 уточнён: Ignore Question запрещён, Hide сохраняет блокировку. Дополнительные тесты (NOT RUN):
+| ID | Проверка | Ожидание |
+|---|---|---|
+| ADR-TC-01 | JSON roundtrip macOS↔Windows, clean clone | те же IDs/refs/ledger, нет live agents |
+| ADR-TC-02 | partial/hash/schema mismatch, dirty local DB | BLOCKED, без перезаписи |
+| ADR-TC-03 | повтор export, crash before ready | стабильные data bytes, неполный checkpoint не ready |
+| ADR-TC-04 | FO scope, explicit grant/revoke, spoofed role | Cerberus проверяет профиль, no privilege escalation |
+| ADR-TC-05 | first/same/changed rules hash | полный набор, сброс только source progress при изменении |
+| ADR-TC-06 | malformed/timeout/hash mismatch/retry same hash | немедленный Critical, no stale/partial activation |
+| ADR-TC-07 | downtime/restart, request progress, owner takeover | deadlines не сброшены, no blind retry |
+| ADR-TC-08 | Answer loss, Cerberus offline/restart, UI closed | один эффект, durable receipt/journal, no false Resolve |
+Связать с Q-11–16 Cerberus; TC-01–14 и UX-TC сохраняются.
