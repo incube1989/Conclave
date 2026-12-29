@@ -1,5 +1,7 @@
 # Conclave × Demiurge — уточнение целевой архитектуры
 
+> **R3 technical alignment (29.12.2026):** [ответ Conclave](DEMIURGE_R3_TECHNICAL_RESPONSE.md) уточняет прежние технические контракты; D3 не выдан.
+
 > **Актуализация PO ADR-16–18 (29.12.2026):** [дополнение R3](DEMIURGE_INTEGRATION_REVIEW_R3_ADDENDUM.md) имеет приоритет над прежними предложениями хранения, Queue, Ignore и мониторинга. D3 не выдан.
 
 > **PO UX R1 (29.12.2026):** [ревизия](UX_REVISION_R1.md) уточняет и при конфликте заменяет прежнюю модель групп, членства и подписок. Технические детали предложены; D3 и Integration Spike без изменений.
@@ -49,3 +51,7 @@ HTTP v1: GET /v1/groups, /v1/groups/:gid/channels, /participants (в конте�
 
 ## ADR-16–18 — актуальный контракт
 Demiurge UI/BFF/launcher/seal; Cerberus отдельный API/MCP и authoritative Queue journal. Conclave JSON export/restore из общего checkpoint, локальная SQLite не tracked. W-scoped monitoring descriptor/rules/facts, operations reconciliation; canonical SHA-256 rules, full load only, same hash resume, changed hash reset source rules/progress, error Critical, no rollback. Cerberus проверяет queue.create по текущему профилю и scope; Conclave не предоставляет queue tools. Answer через Cerberus intent и Conclave atomic receipt, Queue journal обновляет Cerberus; Ignore Question запрещён. События durable, не создавать тикет из mention.
+
+
+## R3 — техническое уточнение
+R3 technical alignment: W=/v1/workspaces/{wid}; initial SSE cursor from snapshot, reconnect Last-Event-ID, mismatch reject; exact source/wid route. Checkpoint prepare/freeze/export/release/abort with durable phase, coordinated cut and restore barrier. GET operations by original K mandatory, POST reconcile reserves K before safe retry; late original fenced. Three Answer paths: Conclave-only, Queue-only (Cerberus), linked (Conclave sole chat sender, Cerberus durable projection). Stable questionId/assignmentRevision, explicit acceptance separate from owner transfer. No Ignore Question. Monitoring descriptor/rules instance/hash match. TT guard and profile issuer OPEN; see response.
