@@ -1,5 +1,7 @@
 # ARCH-001 · План реализации и приёмки
 
+> **PO ADR-16–18 (29.12.2026):** [дополнение R3](DEMIURGE_INTEGRATION_REVIEW_R3_ADDENDUM.md) имеет приоритет; D3 не выдан.
+
 > **PO UX R1 (29.12.2026):** [ревизия](UX_REVISION_R1.md) уточняет прежнюю модель. Технические детали предложены; D3 и Integration Spike без изменений.
 
 > **Решение PO 23.12.2026:** UI реализуется в Demiurge. A6 означает snapshot/history/SSE и contract tests, экран ветки поставляет Demiurge; UI-части C1–C4 и релизная UX-приёмка выполняются совместно, не в Conclave. Структурированные refs включаются в доменные срезы после D3. Integration Spike и прежние TC сохраняются. См. [DEMIURGE_INTEGRATION.md](DEMIURGE_INTEGRATION.md).
@@ -121,3 +123,7 @@ POC-05 и 06 проверяют отдельные свойства адапте
 
 ## UX R1 — дополнение
 После D3: A2 group/owner/membership schema и General; A3 ensure/transfer/join/@owner; A4 расширить brief/channel/send без новых MCP tools; A6 group snapshot/SSE; B1–B4 адресная активация с прежними limits/stop/recovery; C1 group grants/lifecycle и human subscriptions/read cursor; C2 Answer/Ignore и human @agent; C3–C4 refs/owner audit/Queue integration; R1 UX-TC-01–10 плюс TC-01–14 на обеих ОС. G1/G2 preview не Business MVP.
+
+
+## ADR-16–18 — актуализация
+После D3: A2 локальная SQLite + JSON schema/manifest/export/restore; A3 durable ledger/structured request facts; A4 scoped MCP; A6 snapshot/replay; B2–B4 recovery/limits; C1–C4 monitoring descriptor/rules/hash, Cerberus Queue/receipt/profile integration, retention; R1 ADR-TC-01–08 и Q-11–16 совместно с прежними TC. Отдельный storage conformance после разрешения, не ARCH-003.3.
