@@ -1,5 +1,7 @@
 # ROADMAP · Дорожная карта Conclave
 
+> **R3 technical alignment:** [ответ Conclave](../Specs/DEMIURGE_R3_TECHNICAL_RESPONSE.md). R3 technical alignment: coordinated seal/recovery, original-key reconciliation, three Answer paths, explicit assignment, TT purge guard. Physical purge and privileged profile actions gated by joint contracts. R3-TC-01–07 after D3.
+
 > **ADR-16–18:** [дополнение R3](../Specs/DEMIURGE_INTEGRATION_REVIEW_R3_ADDENDUM.md) имеет приоритет. После D3: JSON portability (ADR-16), независимый Cerberus/Queue/profile enforcement (ADR-17), dynamic rule registration (ADR-18). ADR-TC-01–08 и Q-11–16 в совместной приёмке. Текущий Integration Spike неизменен.
 
 > **PO UX R1 (29.12.2026):** [ревизия](../Specs/UX_REVISION_R1.md) уточняет прежнюю модель. Технические детали предложены; D3 и Integration Spike без изменений.
