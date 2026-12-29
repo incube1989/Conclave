@@ -1,4 +1,6 @@
 # Conclave — Acceptance Test Cases v0.2
+
+> **PO UX R1 (29.12.2026):** [ревизия](UX_REVISION_R1.md) уточняет прежнюю модель. Технические детали предложены; D3 и Integration Spike без изменений.
 Проект тестов, не результаты выполнения. Технические шаги и измеримые пороги уточняет архитектор совместно с QA. Связи с BR и UC из соседних документов.
 
 | ID | Этап | Предусловия | Действия | Ожидаемый результат | Трассировка |
@@ -24,3 +26,20 @@
 
 ## Приёмка
 MVP требует прохождения TC-01–14 на целевой локальной среде; имитации адаптеров не заменяют реальный межсредовый TC-02. Если Codex/SourceCraft не поддерживает необходимую активацию, архитектор фиксирует ограничение и предлагает проверяемую альтернативу для согласования, а не объявляет тест пройденным. TC-15–18 не блокируют базовый MVP. Все результаты пока NOT RUN.
+
+
+## UX R1 — дополнение
+Дополнительные acceptance tests (NOT RUN), не заменяют TC-01–14:
+| ID | Проверка | Ожидание |
+|---|---|---|
+| UX-TC-01 | concurrent ensure одного taskRef, повтор commandId | одна группа, один owner, конфликт другого payload |
+| UX-TC-02 | transfer owner с grant/CAS, stale revision, чужой grant | только разрешённая смена, история неизменна |
+| UX-TC-03 | @owner до/после transfer, General | правильный pid при commit, General отказ без записи |
+| UX-TC-04 | join/leave/revoke wid | история доступна после leave, ACL записи, чужой wid запрещён |
+| UX-TC-05 | A→B→C→B→A, quiet post, agent subscribe | только адресные delivery, нет лишнего wake, подписка запрещена |
+| UX-TC-06 | human subscriptions/read cursor/reconnect | корректные counters, нет agent ACK/wake, чужой cursor запрещён |
+| UX-TC-07 | Answer/Ignore/Hide, повтор команды | связанный ответ, наблюдаемый отказ, Hide локален, Gate/Task неизменны |
+| UX-TC-08 | Queue question + external incident, exact refs | без дублей, точная версия и возврат |
+| UX-TC-09 | UI/BFF offline, headless обмен, SSE replay/gap/revoke | независимость, без дублей и утечки |
+| UX-TC-10 | реальный human @agent и ответ на macOS/Windows | доказанная доставка, stop/limits сохранены |
+Mock не live PASS.
