@@ -1,5 +1,7 @@
 # ARCH-001 · План реализации и приёмки
 
+> **R3 technical alignment:** [ответ Conclave](DEMIURGE_R3_TECHNICAL_RESPONSE.md). После D3: A2 checkpoint participant/ledger schema; A3 reservation/atomic Answer; A6 initial cursor; C1 assignment, C3 retention guard (physical purge disabled until TT agreement), C4 Cerberus durable ack and seal recovery; R1 R3-TC-01–07. No change to Integration Spike.
+
 > **PO ADR-16–18 (29.12.2026):** [дополнение R3](DEMIURGE_INTEGRATION_REVIEW_R3_ADDENDUM.md) имеет приоритет; D3 не выдан.
 
 > **PO UX R1 (29.12.2026):** [ревизия](UX_REVISION_R1.md) уточняет прежнюю модель. Технические детали предложены; D3 и Integration Spike без изменений.
