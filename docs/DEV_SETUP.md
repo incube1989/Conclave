@@ -9,7 +9,7 @@
 | Node.js | LTS (целевой ориентир 26 LTS) | v24.22.0 |
 | npm | Совместим с Node | 11.19.1 |
 | ОС (основная) | macOS Apple Silicon | Sonoma, arm64 |
-| ОС (вторая) | Windows native x64 | не проверено (NOT RUN) |
+| ОС после MVP для Mac | Windows native x64 | DEFERRED (NOT RUN), вне приёмки MVP |
 | Git | Любая актуальная версия | есть |
 
 CLI поставщиков (`src`, `codex`) — внешние зависимости владельца, не устанавливаются этим проектом автоматически.
@@ -29,7 +29,7 @@ npm install
 | Пакет | Назначение | Примечание |
 |---|---|---|
 | `typescript`, `@types/node` | Компиляция и типы (dev) | Версии подтвердить по факту |
-| `better-sqlite3` | Драйвер SQLite (позже) | Проверить готовый бинарник, `SELECT sqlite_version()`, сборку на macOS/Windows (ADR-06) |
+| `better-sqlite3` | Драйвер SQLite (позже) | Проверить готовый бинарник, `SELECT sqlite_version()`, сборку на macOS arm64 (ADR-06) |
 | официальный MCP SDK | MCP-сервер и клиент | Подтвердить реальное имя пакета и линию версии (v2 / legacy) |
 | `playwright` (dev) | Браузерные тесты (позже) | Бинарники не распространять в продукте |
 

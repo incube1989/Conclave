@@ -28,7 +28,7 @@ ARCH-003.3 не принят. Исходный S4 — INCONCLUSIVE. Новый S
 
 Для CON-P1-001 используются Node.js 24.x, TypeScript strict и стандартная библиотека. Далее в P1 запланированы локальная SQLite, MCP и HTTP/SSE. Веб-интерфейс поставляет Demiurge в P2. Cerberus и Task Tracker подключаются в P3 и P4. Conclave работает автономно. [Подробности](Specs/TECHNOLOGY_STACK.md).
 
-Платформы: основная — macOS (Apple Silicon), вторая обязательная — Windows native x64.
+**Платформа MVP** — macOS (Apple Silicon). Проверки Windows native x64 [отложены до готовности MVP для Mac](docs/DECISIONS.md). Требования к переносимости сохраняются.
 
 ## Структура репозитория
 
@@ -86,7 +86,7 @@ rm -rf /Users/ivanpresnov/Projects/Conclave/.conclave-local/s6-experiment
 - Профиль выбирается переменной `CONCLAVE_PROFILE=A|B` при запуске сервера (A — Developer, B — Architect). Отсутствующий или неизвестный профиль отклоняется с кодом выхода 2. В стенде S6 зафиксирован `B`.
 - Журнал: `.conclave-local/s6-experiment/journal/` (S6), `.conclave-local/manual/` (ручные), `.conclave-local/test/` (тесты) — все игнорируются Git. Сырой `nonce` не пишется — только SHA-256.
 - Проверка S6 отклоняет чужой `session_id`, изменённый `nonce`, запись с другим профилем (`profile_mismatch`) и запись старше метки старта (`stale_record`).
-- Windows: команды переносимы (Node-скрипты, без `rm`/shell-глоба). Статус Windows — `NOT RUN`.
+- Windows: команды спроектированы для переносимости (Node-скрипты, без `rm`/shell-глоба). Статус Windows — `NOT RUN`.
 
 ## ARCH-003.2 · Диалог двух агентов (stdio)
 

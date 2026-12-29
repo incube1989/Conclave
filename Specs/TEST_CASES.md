@@ -4,7 +4,7 @@
 
 [Решения ADR-16–18](DEMIURGE_INTEGRATION_REVIEW_R3_ADDENDUM.md) и [уточнения R3](DEMIURGE_R3_TECHNICAL_RESPONSE.md) определяют поведение системы. Статусы допуска в материалах ревью отражают момент их подготовки. Текущий статус ведётся в [PROJECT_STATUS](../docs/PROJECT_STATUS.md).
 
-**Этапы проверки.** Для P1 проверять автономные сценарии без вызовов будущих сервисов. Испытания UI относятся к P2, Queue и наблюдений к P3, жизненного цикла задач к P4. Сценарии совместной приёмки сохраняются. Доказательства по каждой ОС и каждому профилю фиксировать отдельно. Разрешение D3 не меняет результаты тестов.
+**Этапы проверки.** Для P1 проверять автономные сценарии без вызовов будущих сервисов. Испытания UI относятся к P2, Queue и наблюдений к P3, жизненного цикла задач к P4. Сценарии совместной приёмки сохраняются. До готовности MVP проверяем только macOS на Apple Silicon. Windows native x64 остаётся целевой платформой. Сборку и испытания Windows, включая перенос между ОС, откладываем до готовности MVP для Mac. Результаты фиксировать по профилям. Отложенные проверки не получают PASS. Разрешение D3 не меняет результаты тестов.
 
 Проект тестов, не результаты выполнения. Технические шаги и измеримые пороги уточняет архитектор совместно с QA. Связи с BR и UC из соседних документов.
 
@@ -46,7 +46,7 @@ MVP требует прохождения TC-01–14 на целевой лок�
 | UX-TC-07 | Проверить reply, ACK, read, Hide, запрещённый Ignore, затем Answer и его повтор | До Answer вопрос открыт. Ignore отклонён без эффекта. Один Answer текущего исполнителя даёт один связанный ответ. Gate и Task без изменений |
 | UX-TC-08 | Queue question + external incident, exact refs | без дублей, точная версия и возврат |
 | UX-TC-09 | UI/BFF offline, headless обмен, SSE replay/gap/revoke | независимость, без дублей и утечки |
-| UX-TC-10 | реальный human @agent и ответ на macOS/Windows | доказанная доставка, stop/limits сохранены |
+| UX-TC-10 | реальный human @agent и ответ на macOS Apple Silicon | доказанная доставка, stop/limits сохранены |
 Mock не live PASS.
 
 
@@ -54,7 +54,7 @@ Mock не live PASS.
 Дополнительные тесты (NOT RUN)
 | ID | Проверка | Ожидание |
 |---|---|---|
-| ADR-TC-01 | JSON roundtrip macOS↔Windows, clean clone | те же IDs/refs/ledger, нет live agents |
+| ADR-TC-01 | JSON roundtrip в чистом клоне на macOS. Вариант macOS ↔ Windows отложен до готовности MVP для Mac | те же IDs/refs/ledger, нет live agents |
 | ADR-TC-02 | partial/hash/schema mismatch, dirty local DB | BLOCKED, без перезаписи |
 | ADR-TC-03 | повтор export, crash before ready | стабильные data bytes, неполный checkpoint не ready |
 | ADR-TC-04 | FO scope, explicit grant/revoke, spoofed role | Cerberus проверяет профиль, no privilege escalation |
