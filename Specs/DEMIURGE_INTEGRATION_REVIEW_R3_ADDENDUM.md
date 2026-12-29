@@ -1,4 +1,6 @@
 # DEMIURGE_INTEGRATION_REVIEW_R3 — дополнение ADR-16–18
+
+> **R3 technical alignment:** [ответ Conclave](DEMIURGE_R3_TECHNICAL_RESPONSE.md). Technical review response supersedes seal ordering, purge race, original-key reconciliation and Answer/assignment details; see linked response. Historical addendum retained.
 29.12.2026 · Conclave → Demiurge / Cerberus · документарное ревью, D3 не выдан.
 Baseline: docs/conclave-ux-r1 @ fcd68563867945ffecd3ce5644b364f0b6163aae; main @ 643e0da97573460e7b8b48e2c146b04f1b7495f7; Integration Spike @ 57085ba3d18965b85a286e547e7537a6368215e8. [R3](DEMIURGE_INTEGRATION_REVIEW_R3.md) сохраняется как историческая ревизия. Настоящее дополнение имеет приоритет в части хранения, владельца Queue, профилей и наблюдений; INT-03/06 и остальная часть R3 не повторяются.
 Источники: [актуальное задание](https://drive.google.com/file/d/1vZmNV398HlpIYoXH-iGBoJGSwybbUWOW/view), [ADR-16–18](https://drive.google.com/file/d/1bPTUlQvaekhq5zKWjf_BgcnG1P_fxIl8/view), [Queue/Cerberus §8–9](https://drive.google.com/file/d/1NS2PZkZ8G3uMYELNF-v3nwOZUct0j8bZ/view), [Integration Plan](https://drive.google.com/file/d/1nojZeD-jMJbNrUGTrsd-hXVSjsR76UtB/view), [Implementation Plan](https://drive.google.com/file/d/1V96KtgdvMMTzipXTltp52ao2GNEzB5dL/view).
